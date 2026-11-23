@@ -879,6 +879,82 @@ class TestDetailsNormalizedRating:
 
 
 @pytest.mark.usefixtures("metadata_fetch_enabled")
+class TestDetailsPreviousAssetsCount:
+    @pytest.fixture
+    def provider_calls(self, monkeypatch):
+        import backend.service.metadata_providers as providers_mod
+        from backend.service.metadata_providers import GameDetails
+
+        calls = []
+
+        class _Provider:
+            def get_game_details(self, game_id, db):
+                calls.append(game_id)
+                return GameDetails(game_id=game_id)
+
+        monkeypatch.setattr(providers_mod, "get_active_provider", lambda: _Provider())
+        return calls
+
+    def _link_media(self, db, game, *source_urls):
+        from backend.models.media import MediaItem, MediaItemBundle, make_entity_link
+
+        media = MediaItemBundle(title="Doom", media_kind="image", slug="doom-media")
+        db.add(media)
+        db.flush()
+        for n, url in enumerate(source_urls):
+            db.add(
+                MediaItem(
+                    title=f"i{n}",
+                    media_kind="image",
+                    file_path=f"/m/{n}.jpg",
+                    media_item_bundle_id=media.id,
+                    source_url=url,
+                )
+            )
+        db.add(make_entity_link("game_item_bundle", game.id, "media_item_bundle", media.id))
+        db.commit()
+
+    def test_counts_only_the_fetch_created_items_a_replace_removes(self, http_client, provider_calls):
+        c, db, app = http_client
+        game = _make_game_bundle(db)
+        self._link_media(db, game, "https://cdn.example/a.jpg", "https://cdn.example/b.jpg", None)
+        _set_active_user(app, _make_user(db, is_owner=True))
+
+        body = c.get("/api/v1/game-items/metadata-details", params={"game_id": 5, "bundle_id": game.id}).json()
+
+        assert body["previous_assets_count"] == 2
+
+    def test_a_game_with_no_linked_media_counts_zero(self, http_client, provider_calls):
+        c, db, app = http_client
+        game = _make_game_bundle(db)
+        _set_active_user(app, _make_user(db, is_owner=True))
+
+        body = c.get("/api/v1/game-items/metadata-details", params={"game_id": 5, "bundle_id": game.id}).json()
+
+        assert body["previous_assets_count"] == 0
+
+    def test_no_count_without_a_bundle_id(self, http_client, provider_calls):
+        c, db, app = http_client
+        _set_active_user(app, _make_user(db, is_owner=True))
+
+        body = c.get("/api/v1/game-items/metadata-details", params={"game_id": 5}).json()
+
+        assert body["previous_assets_count"] is None
+
+    def test_a_missing_bundle_is_the_same_404_as_the_apply_route_and_leaks_nothing(self, http_client, provider_calls):
+        c, db, app = http_client
+        _set_active_user(app, _make_user(db, is_owner=True))
+
+        resp = c.get("/api/v1/game-items/metadata-details", params={"game_id": 5, "bundle_id": 9999})
+        apply_resp = c.post("/api/v1/game-items/9999/accept-metadata-assets", json={"assets": []})
+
+        assert resp.status_code == apply_resp.status_code == 404
+        assert resp.json() == apply_resp.json()
+        assert "previous_assets_count" not in resp.text
+        assert provider_calls == []
+
+
+@pytest.mark.usefixtures("metadata_fetch_enabled")
 class TestDetailsExternalLinks:
     def test_details_offers_provider_links_and_trailers_http_only(self, http_client, monkeypatch):
         import backend.service.metadata_providers as providers_mod

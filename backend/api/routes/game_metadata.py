@@ -140,11 +140,18 @@ def search_metadata(
 def get_metadata_details(
     request: Request,
     game_id: int = Query(...),
+    bundle_id: Optional[int] = Query(None),
     db: Session = Depends(get_db),
-    _: UserItem = require_permission("is_owner"),
+    active_user: UserItem = require_permission("is_owner"),
 ):
     _require_metadata_fetch_enabled()
     _enforce_rate_limit("library-metadata", request, _METADATA_RATE_LIMIT, _METADATA_RATE_WINDOW_SECONDS)
+
+    # Same visibility check and 404 as accept-metadata-assets, before any provider call.
+    previous_assets_count = None
+    if bundle_id is not None:
+        game = get_filtered_game_item_bundle(bundle_id, active_user, db)
+        previous_assets_count = media_link.fetched_count(game.id, db)
 
     details = _call_provider(lambda provider: provider.get_game_details(game_id, db))
 
@@ -165,6 +172,8 @@ def get_metadata_details(
         "video_urls": details.video_urls,
         "external_links": clean_provider_links([*details.external_links, *trailer_links(details.video_urls)]),
         "assets": [{"url": a.url, "type": a.type, "thumb_url": a.thumb_url} for a in details.assets],
+        # Items a Replace would remove for bundle_id; None when no bundle_id was sent.
+        "previous_assets_count": previous_assets_count,
     }
 
 

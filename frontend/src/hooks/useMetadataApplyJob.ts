@@ -9,6 +9,12 @@ const MAX_POLL_FAILURES = 5;
 
 export type MetadataJobState = 'queued' | 'running' | 'done' | 'failed' | 'cancelled';
 
+/** What a finished apply did (result of accept_all_job.run_job), null until done. */
+export interface MetadataJobResult {
+  created_count: number;
+  cover_set: boolean;
+}
+
 /** Status of an Accept All job (accept_all_job.status in the backend). */
 export interface MetadataJobStatus {
   job_id: string;
@@ -17,11 +23,23 @@ export interface MetadataJobStatus {
   total: number;
   label: string | null;
   error: { code: string; message: string } | null;
+  result: MetadataJobResult | null;
   cancel_requested: boolean;
 }
 
 export function isMetadataJobActive(status: MetadataJobStatus | null): boolean {
   return status != null && (status.state === 'queued' || status.state === 'running');
+}
+
+/** Outcome line for a done job, from the server's own counts. */
+export function metadataJobSummary(result: MetadataJobResult | null, gameTitle?: string): string {
+  const created = result?.created_count ?? 0;
+  const target = gameTitle ? ` to "${gameTitle}"` : '';
+  const base =
+    created === 0
+      ? `No new media to add${target}`
+      : `Added ${created} new image${created === 1 ? '' : 's'}${target}`;
+  return result?.cover_set ? `${base}. The game cover was updated.` : `${base}.`;
 }
 
 interface Options {
@@ -61,8 +79,10 @@ export function useMetadataApplyJob({ gameTitle, onApplied }: Options) {
       setStatus(next);
       if (next.state === 'done') {
         applied();
-        if (next.done === 0) toast('No new media to add', 'info');
-        else toast(`Fetched images added to "${title}".`, 'success');
+        toast(
+          metadataJobSummary(next.result, title),
+          next.result?.created_count ? 'success' : 'info',
+        );
       } else if (next.state === 'failed') {
         toast(next.error?.message ?? 'Applying the fetched images failed.', 'error');
       } else {
@@ -78,6 +98,7 @@ export function useMetadataApplyJob({ gameTitle, onApplied }: Options) {
         total: 0,
         label: null,
         error: { code: 'status_unavailable', message },
+        result: null,
         cancel_requested: false,
       });
 
@@ -128,6 +149,7 @@ export function useMetadataApplyJob({ gameTitle, onApplied }: Options) {
         total,
         label: null,
         error: null,
+        result: null,
         cancel_requested: false,
       });
       dispatch({

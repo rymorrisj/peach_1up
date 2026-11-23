@@ -1,4 +1,3 @@
-import { RATING_OPTIONS } from '@/generated/constants';
 import type { ExternalLink } from './externalLinks';
 
 // Shapes of the metadata routes (backend/api/routes/game_metadata.py). They
@@ -23,6 +22,8 @@ export interface GameDetails {
   release_date: string | null;
   overview: string | null;
   rating: string | null;
+  /** The rating on the known list, or null when the server did not recognise it. */
+  normalized_rating: string | null;
   genres: string[] | null;
   /** Provider genre ids the server could not name; they are not applied. */
   unresolved_genre_ids?: number[];
@@ -30,6 +31,8 @@ export interface GameDetails {
   publisher: string | null;
   external_links: ExternalLink[];
   assets: MetadataAsset[];
+  /** Fetched images a Replace would remove, 0 when none. Absent or null when unknown. */
+  previous_assets_count?: number | null;
 }
 
 /** What the game holds today, compared against the fetched values. */
@@ -107,25 +110,9 @@ export function defaultFieldSelection(fields: ReviewField[]): Record<FieldKey, b
   return selection;
 }
 
-const RATING_VALUES = new Map(
-  RATING_OPTIONS.filter((o) => o.value).map((o) => [o.value.toLowerCase(), o.value]),
-);
-
-/** Mirrors normalize_content_rating in backend/core/dependencies.py: the raw
- *  provider string onto the known rating list, or null when unrecognised. The
- *  server stays the authority; this only drives what the preview shows. */
-export function normalizeContentRating(raw: string | null | undefined): string | null {
-  const text = (raw ?? '').trim();
-  if (!text) return null;
-  const exact = RATING_VALUES.get(text.toLowerCase());
-  if (exact) return exact;
-  const lead = text.split(/\s*[-:–]\s*/, 1)[0].trim();
-  return RATING_VALUES.get(lead.toLowerCase()) ?? null;
-}
-
 export function defaultRatingSelected(current: string | null, details: GameDetails): boolean {
-  if (!details.rating?.trim()) return false;
-  return !current || normalizeContentRating(details.rating) === current;
+  if (!details.normalized_rating) return false;
+  return !current || details.normalized_rating === current;
 }
 
 /** How many metadata rows (fields, rating, links) Apply would send. */
@@ -136,14 +123,14 @@ export function countCheckedItems(
 ): number {
   return (
     fields.filter((f) => selection.fields[f.key] && f.value != null).length +
-    (selection.rating && details.rating ? 1 : 0) +
+    (selection.rating && details.normalized_rating ? 1 : 0) +
     (selection.links && details.external_links.length > 0 ? 1 : 0)
   );
 }
 
-/** The enrich body for the checked rows, or null when nothing is checked.
- *  Unchecked rows are left out of the body entirely; the rating key in
- *  particular is omitted, never sent as null. */
+/** The enrich body: the match identity always, so a re-fetch can skip Search,
+ *  plus the checked rows. Unchecked rows are left out entirely; the rating key
+ *  in particular is omitted, never sent as null. */
 export function buildEnrichPayload(args: {
   bundleId: number;
   providerLabel: string;
@@ -151,18 +138,17 @@ export function buildEnrichPayload(args: {
   fields: ReviewField[];
   selection: EnrichSelection;
   confirmRatingChange: boolean;
-}): Record<string, unknown> | null {
+}): Record<string, unknown> {
   const { bundleId, providerLabel, details, fields, selection, confirmRatingChange } = args;
   const body: Record<string, unknown> = {};
   for (const f of fields) if (selection.fields[f.key] && f.value != null) body[f.key] = f.value;
-  if (selection.rating && details.rating) {
-    body.content_rating = details.rating;
+  if (selection.rating && details.normalized_rating) {
+    body.content_rating = details.normalized_rating;
     if (confirmRatingChange) body.confirm_rating_change = true;
   }
   if (selection.links && details.external_links.length > 0) {
     body.external_links = details.external_links;
   }
-  if (Object.keys(body).length === 0) return null;
   return {
     entity_type: 'game_item_bundle',
     entity_id: bundleId,
@@ -223,9 +209,14 @@ export function defaultAssetSelection(assets: MetadataAsset[]): Set<string> {
   return new Set(ordered.slice(0, ASSET_LIMIT).map((a) => a.url));
 }
 
-/** The default cover: a selected front box art image, else a selected cover
- *  image, else null (leave the game cover as it is). */
-export function defaultCoverUrl(assets: MetadataAsset[], selected: Set<string>): string | null {
+/** The default cover: null (leave it as is) when the game already has one, else
+ *  a selected front box art image, else a selected cover image, else null. */
+export function defaultCoverUrl(
+  assets: MetadataAsset[],
+  selected: Set<string>,
+  hasCover: boolean,
+): string | null {
+  if (hasCover) return null;
   const chosen = (type: string) => assets.find((a) => a.type === type && selected.has(a.url));
   return (chosen('boxart_front') ?? chosen('cover'))?.url ?? null;
 }

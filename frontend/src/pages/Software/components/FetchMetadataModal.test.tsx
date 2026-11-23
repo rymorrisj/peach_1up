@@ -6,7 +6,6 @@ import { renderWithProviders } from '@/test/helpers';
 import { RATING_CHANGE_ERROR_TYPE } from '@/hooks/useRatingChangeConfirm';
 import type { MetadataJobStatus } from '@/hooks/useMetadataApplyJob';
 import { FetchMetadataModal } from './FetchMetadataModal';
-import { PREVIOUS_ASSETS_ERROR_TYPE } from './previousAssets';
 import type { GameItemBundleData } from './CollectionCard';
 
 vi.mock('@/api/client', () => ({
@@ -53,6 +52,7 @@ const DETAILS = {
   release_date: '1993-12-10',
   overview: 'A classic.',
   rating: 'M - Mature 17+',
+  normalized_rating: 'M',
   genres: ['Action'],
   developer: 'id Software',
   publisher: 'id Software',
@@ -61,6 +61,7 @@ const DETAILS = {
     { type: 'official', url: 'https://doom.example/', source: 'provider' },
   ],
   assets: SMALL_ASSETS,
+  previous_assets_count: 2,
 };
 
 const NO_ASSETS = { ...DETAILS, assets: [] };
@@ -80,6 +81,9 @@ function makeBundle(overrides: Record<string, unknown> = {}): GameItemBundleData
     external_game_id: null,
     external_provider: null,
     external_links: null,
+    items: [],
+    display_disk_id: null,
+    launch_disk_id: null,
     tags: [],
     linked_items: [],
     ...overrides,
@@ -93,6 +97,7 @@ const job = (patch: Partial<MetadataJobStatus>): MetadataJobStatus => ({
   total: 3,
   label: null,
   error: null,
+  result: null,
   cancel_requested: false,
   ...patch,
 });
@@ -102,6 +107,7 @@ interface Call {
   method: string;
   body: Record<string, unknown> | undefined;
   timeoutMs: number | undefined;
+  quietErrorTypes: readonly string[] | undefined;
 }
 
 interface ApiScript {
@@ -117,7 +123,7 @@ function mockApi(script: ApiScript = {}): Call[] {
   const statuses = [...(script.statuses ?? [job({ state: 'done', done: 3 })])];
   vi.mocked(apiFetch).mockImplementation(((
     url: unknown,
-    init?: RequestInit & { timeoutMs?: number },
+    init?: RequestInit & { timeoutMs?: number; quietErrorTypes?: readonly string[] },
   ) => {
     const u = String(url);
     const call: Call = {
@@ -125,6 +131,7 @@ function mockApi(script: ApiScript = {}): Call[] {
       method: init?.method ?? 'GET',
       body: init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : undefined,
       timeoutMs: init?.timeoutMs,
+      quietErrorTypes: init?.quietErrorTypes,
     };
     calls.push(call);
     const count = (target: string, method: string) =>
@@ -151,13 +158,6 @@ function mockApi(script: ApiScript = {}): Call[] {
 
 const rejectWith = (status: number, detail: string, raw?: unknown) =>
   Promise.reject(new ApiError(status, detail, raw));
-
-const conflict409 = (existing = 3) =>
-  rejectWith(409, 'already has fetched images', {
-    error_type: PREVIOUS_ASSETS_ERROR_TYPE,
-    message: 'already has fetched images',
-    existing_count: existing,
-  });
 
 const ratingConflict409 = (reason = 'lowered') =>
   rejectWith(409, 'rating change', {
@@ -224,6 +224,16 @@ const tick = (ms = 1000) =>
 const inlineAlert = () =>
   screen.queryAllByRole('alert').find((el) => el.querySelector('button') === null);
 
+const KEEP = /^Keep them/;
+const REPLACE = /^Replace them/;
+const chooseKeep = (user: User) => user.click(screen.getByRole('radio', { name: KEEP }));
+const DONE = { created_count: 3, cover_set: false };
+
+async function applyKeeping(user: User) {
+  await chooseKeep(user);
+  await user.click(screen.getByRole('button', { name: 'Apply' }));
+}
+
 const enrichBody = (calls: Call[]) => calls.find((c) => c.url === ENRICH)?.body;
 const acceptCalls = (calls: Call[]) => calls.filter((c) => c.url === ACCEPT);
 
@@ -245,7 +255,7 @@ describe('step flow', () => {
     await reachReview(user);
     expect(screen.getByText('Step 2 of 3: Review')).toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: 'Apply' }));
+    await applyKeeping(user);
     expect(await screen.findByText('Step 3 of 3: Apply')).toBeInTheDocument();
     expect(acceptCalls(calls)).toHaveLength(1);
   });
@@ -258,6 +268,7 @@ describe('step flow', () => {
     const lookups = calls.filter((c) => c.url.startsWith(SEARCH) || c.url.startsWith(DETAILS_URL));
     expect(lookups).toHaveLength(2);
     for (const c of lookups) expect(c.timeoutMs).toBe(90_000);
+    expect(lookups.find((c) => c.url.startsWith(DETAILS_URL))?.url).toContain('bundle_id=1');
   });
 
   it('skips Search for a stored provider match and offers Search again', async () => {
@@ -429,15 +440,37 @@ describe('review fields', () => {
 });
 
 describe('rating row', () => {
-  it('shows the normalised rating, not the raw provider value', async () => {
-    mockApi({ details: NO_ASSETS });
+  it('shows and sends the backend normalized_rating, not the raw provider value', async () => {
+    const calls = mockApi({
+      details: { ...NO_ASSETS, rating: 'Some raw text', normalized_rating: 'E' },
+    });
     const { user } = renderModal();
     await reachReview(user);
 
     const row = screen
       .getByRole('checkbox', { name: 'Content rating' })
       .closest('li') as HTMLElement;
-    expect(row).toHaveTextContent('M (from "M - Mature 17+")');
+    expect(row).toHaveTextContent('E (from "Some raw text")');
+    await user.click(screen.getByRole('button', { name: 'Apply' }));
+    await waitFor(() => expect(enrichBody(calls)).toBeDefined());
+    expect(enrichBody(calls)?.content_rating).toBe('E');
+  });
+
+  it('never writes the raw rating when the backend returns null, and needs no confirmation', async () => {
+    const calls = mockApi({
+      details: { ...NO_ASSETS, rating: 'ESRB: T', normalized_rating: null },
+    });
+    const { user } = renderModal();
+    await reachReview(user);
+
+    const box = screen.getByRole('checkbox', { name: 'Content rating' });
+    expect(box).toBeDisabled();
+    expect(box).not.toBeChecked();
+    expect(box.closest('li')).toHaveTextContent('Not recognised (from "ESRB: T")');
+    await user.click(screen.getByRole('button', { name: 'Apply' }));
+    await waitFor(() => expect(enrichBody(calls)).toBeDefined());
+    expect(enrichBody(calls)).not.toHaveProperty('content_rating');
+    expect(enrichBody(calls)).not.toHaveProperty('confirm_rating_change');
   });
 
   it('shows the 409 inline in the rating row, with the reason, and applies nothing until confirmed', async () => {
@@ -465,7 +498,7 @@ describe('rating row', () => {
 
     await waitFor(() => expect(calls.filter((c) => c.url === ENRICH)).toHaveLength(2));
     const retry = calls.filter((c) => c.url === ENRICH)[1].body!;
-    expect(retry).toMatchObject({ content_rating: 'M - Mature 17+', confirm_rating_change: true });
+    expect(retry).toMatchObject({ content_rating: 'M', confirm_rating_change: true });
     expect(onSuccess).toHaveBeenCalled();
   });
 
@@ -568,7 +601,7 @@ describe('assets', () => {
     await reachReview(user);
 
     await user.click(screen.getByRole('checkbox', { name: 'Include Banner 1' }));
-    await user.click(screen.getByRole('button', { name: 'Apply' }));
+    await applyKeeping(user);
     await screen.findByText('Step 3 of 3: Apply');
 
     const urls = (acceptCalls(calls)[0].body?.assets as { url: string }[]).map((a) => a.url);
@@ -582,9 +615,22 @@ describe('assets', () => {
     await reachReview(user);
 
     expect(screen.getByRole('radio', { name: /Cover Front box art 1/ })).toBeChecked();
-    await user.click(screen.getByRole('button', { name: 'Apply' }));
+    await applyKeeping(user);
     await screen.findByText('Step 3 of 3: Apply');
     expect(acceptCalls(calls)[0].body?.cover_asset_url).toBe(asset('boxart_front', 1).url);
+  });
+
+  it('leaves the cover as it is by default when the game already has one', async () => {
+    const calls = mockApi();
+    const { user } = renderModal({
+      bundle: makeBundle({ items: [{ id: 7, cover_art_path: 'C:/media/cover.png' }] }),
+    });
+    await reachReview(user);
+
+    expect(screen.getByRole('radio', { name: 'Leave the game cover as it is' })).toBeChecked();
+    await applyKeeping(user);
+    await screen.findByText('Step 3 of 3: Apply');
+    expect(acceptCalls(calls)[0].body).not.toHaveProperty('cover_asset_url');
   });
 
   it('sends the picked cover, and none when the cover is left alone', async () => {
@@ -593,7 +639,7 @@ describe('assets', () => {
     await reachReview(user);
 
     await user.click(screen.getByRole('radio', { name: /Cover Screenshot 2/ }));
-    await user.click(screen.getByRole('button', { name: 'Apply' }));
+    await applyKeeping(user);
     await screen.findByText('Step 3 of 3: Apply');
     expect(acceptCalls(calls)[0].body?.cover_asset_url).toBe(asset('screenshot', 2).url);
   });
@@ -604,7 +650,7 @@ describe('assets', () => {
     await reachReview(user);
 
     await user.click(screen.getByRole('radio', { name: 'Leave the game cover as it is' }));
-    await user.click(screen.getByRole('button', { name: 'Apply' }));
+    await applyKeeping(user);
     await screen.findByText('Step 3 of 3: Apply');
     expect(acceptCalls(calls)[0].body).not.toHaveProperty('cover_asset_url');
   });
@@ -620,7 +666,7 @@ describe('assets', () => {
     await reachReview(user);
 
     await user.click(screen.getByRole('checkbox', { name: 'Include Front box art 1' }));
-    await user.click(screen.getByRole('button', { name: 'Apply' }));
+    await applyKeeping(user);
     await screen.findByText('Step 3 of 3: Apply');
     expect(acceptCalls(calls)[0].body?.cover_asset_url).toBe(asset('cover', 1).url);
   });
@@ -631,7 +677,7 @@ describe('assets', () => {
     mockApi({ accept: () => rejectWith(413, message) });
     const { user, onClose } = renderModal();
     await reachReview(user);
-    await user.click(screen.getByRole('button', { name: 'Apply' }));
+    await applyKeeping(user);
 
     expect(await screen.findByText(message)).toBeInTheDocument();
     expect(onClose).not.toHaveBeenCalled();
@@ -639,48 +685,114 @@ describe('assets', () => {
 });
 
 describe('Replace or Keep', () => {
-  it('shows the choice with the server count on a previous-assets 409', async () => {
-    const calls = mockApi({ accept: () => conflict409(3) });
+  it('asks in Review before anything is sent, with no default, and blocks Apply until chosen', async () => {
+    const calls = mockApi();
     const { user } = renderModal();
     await reachReview(user);
-    await user.click(screen.getByRole('button', { name: 'Apply' }));
 
-    const panel = await screen.findByRole('alertdialog', { name: 'Previously fetched images' });
-    expect(panel).toHaveTextContent('already has 3 fetched images');
+    const panel = screen.getByRole('region', { name: 'Previously fetched images' });
+    expect(panel).toHaveTextContent('already has 2 fetched images');
     expect(panel).toHaveTextContent('Media you added yourself is never touched.');
     expect(panel).toHaveTextContent('the game cover is then set to the image you chose');
-    expect(screen.getByRole('button', { name: 'Replace' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Keep and add new' })).toBeInTheDocument();
-    expect(acceptCalls(calls)[0].body).not.toHaveProperty('previous_assets');
-    expect(screen.queryByText('Step 3 of 3: Apply')).not.toBeInTheDocument();
+    expect(screen.getByRole('radio', { name: KEEP })).not.toBeChecked();
+    expect(screen.getByRole('radio', { name: REPLACE })).not.toBeChecked();
+    expect(screen.getByRole('button', { name: 'Apply' })).toBeDisabled();
+    expect(acceptCalls(calls)).toHaveLength(0);
+
+    await chooseKeep(user);
+    expect(screen.getByRole('button', { name: 'Apply' })).toBeEnabled();
   });
 
   it.each([
-    ['Replace', 'replace'],
-    ['Keep and add new', 'keep'],
-  ])('%s retries with previous_assets=%s and moves to Apply', async (label, value) => {
+    [KEEP, 'keep'],
+    [REPLACE, 'replace'],
+  ])('sends the %s choice as previous_assets=%s', async (name, value) => {
+    const calls = mockApi();
+    const { user } = renderModal();
+    await reachReview(user);
+    await user.click(screen.getByRole('radio', { name }));
+    await user.click(screen.getByRole('button', { name: 'Apply' }));
+
+    expect(await screen.findByText('Step 3 of 3: Apply')).toBeInTheDocument();
+    expect(acceptCalls(calls)).toHaveLength(1);
+    expect(acceptCalls(calls)[0].body?.previous_assets).toBe(value);
+  });
+
+  it('hides the choice and sends Keep silently when nothing was fetched before', async () => {
+    const calls = mockApi({ details: { ...DETAILS, previous_assets_count: 0 } });
+    const { user } = renderModal();
+    await reachReview(user);
+
+    expect(screen.queryByRole('region', { name: 'Previously fetched images' })).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Apply' }));
+    expect(await screen.findByText('Step 3 of 3: Apply')).toBeInTheDocument();
+    expect(acceptCalls(calls)[0].body?.previous_assets).toBe('keep');
+  });
+
+  it.each([
+    ['missing', undefined],
+    ['null', null],
+    ['unreadable', 'two'],
+  ])('falls back to asking when the count is %s', async (_label, count) => {
+    const calls = mockApi({ details: { ...DETAILS, previous_assets_count: count } });
+    const { user } = renderModal();
+    await reachReview(user);
+
+    expect(screen.getByRole('region', { name: 'Previously fetched images' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Apply' })).toBeDisabled();
+    expect(acceptCalls(calls)).toHaveLength(0);
+  });
+
+  it('does not ask when no image is selected', async () => {
+    mockApi({ details: NO_ASSETS });
+    const { user } = renderModal();
+    await reachReview(user);
+    expect(screen.queryByRole('region', { name: 'Previously fetched images' })).toBeNull();
+  });
+
+  it('shows a 409 from the apply request inline only, and stays in Review', async () => {
+    const message =
+      "An Accept All for this game's media is already running. Wait for it to finish.";
     const calls = mockApi({
-      accept: (n) => (n === 1 ? conflict409() : Promise.resolve({ job_id: 'j1' })),
+      accept: () => rejectWith(409, message, { error_type: 'apply_already_running', message }),
     });
     const { user } = renderModal();
     await reachReview(user);
-    await user.click(screen.getByRole('button', { name: 'Apply' }));
-    await user.click(await screen.findByRole('button', { name: label }));
+    await applyKeeping(user);
 
-    expect(await screen.findByText('Step 3 of 3: Apply')).toBeInTheDocument();
-    expect(acceptCalls(calls)).toHaveLength(2);
-    expect(acceptCalls(calls)[1].body?.previous_assets).toBe(value);
+    expect(await screen.findByText(message)).toBeInTheDocument();
+    expect(acceptCalls(calls)[0].quietErrorTypes).toContain('apply_already_running');
+    expect(screen.getByText('Step 2 of 3: Review')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Apply' })).toBeEnabled();
   });
+});
 
-  it('Back returns to Review without sending anything more', async () => {
-    const calls = mockApi({ accept: () => conflict409() });
+describe('match identity', () => {
+  it('records the provider match even when only images are applied', async () => {
+    const calls = mockApi();
     const { user } = renderModal();
     await reachReview(user);
-    await user.click(screen.getByRole('button', { name: 'Apply' }));
-    await user.click(await screen.findByRole('button', { name: 'Back' }));
 
-    expect(screen.getByRole('button', { name: 'Apply' })).toBeInTheDocument();
-    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    for (const name of [
+      'Release year',
+      'Description',
+      'Genres',
+      'Developer',
+      'Publisher',
+      'Links',
+    ]) {
+      await user.click(screen.getByRole('checkbox', { name }));
+    }
+    await user.click(screen.getByRole('checkbox', { name: 'Content rating' }));
+    await applyKeeping(user);
+    await screen.findByText('Step 3 of 3: Apply');
+
+    expect(enrichBody(calls)).toEqual({
+      entity_type: 'game_item_bundle',
+      entity_id: 1,
+      metadata_source: 'TheGamesDB',
+      external_game_id: 5,
+    });
     expect(acceptCalls(calls)).toHaveLength(1);
   });
 });
@@ -692,12 +804,12 @@ describe('apply job', () => {
       statuses: [
         job({ state: 'running', done: 1, total: 3, label: 'screenshot (2 of 3)' }),
         job({ state: 'running', done: 2, total: 3, label: 'fanart (3 of 3)' }),
-        job({ state: 'done', done: 3, total: 3 }),
+        job({ state: 'done', done: 3, total: 3, result: { created_count: 3, cover_set: true } }),
       ],
     });
     const { user } = renderModal({ onSuccess });
     await reachReview(user);
-    await user.click(screen.getByRole('button', { name: 'Apply' }));
+    await applyKeeping(user);
     await screen.findByText('Step 3 of 3: Apply');
     onSuccess.mockClear();
 
@@ -709,21 +821,25 @@ describe('apply job', () => {
     expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '2');
 
     await tick();
-    expect(await screen.findByText('Added 3 of 3')).toBeInTheDocument();
-    expect(await screen.findByText('Fetched images added to "Doom".')).toBeInTheDocument();
+    expect(
+      await screen.findAllByText('Added 3 new images. The game cover was updated.'),
+    ).not.toHaveLength(0);
     expect(onSuccess).toHaveBeenCalledTimes(1);
   });
 
-  it('says "No new media to add" when the job created nothing', async () => {
-    mockApi({ statuses: [job({ state: 'done', done: 0, total: 2 })] });
+  it.each([
+    [{ created_count: 0, cover_set: false }, 'No new media to add.'],
+    [{ created_count: 0, cover_set: true }, 'No new media to add. The game cover was updated.'],
+    [{ created_count: 1, cover_set: false }, 'Added 1 new image.'],
+  ])('reports the job result %j as "%s", whatever done and total say', async (result, text) => {
+    mockApi({ statuses: [job({ state: 'done', done: 3, total: 3, result })] });
     const { user } = renderModal();
     await reachReview(user);
-    await user.click(screen.getByRole('button', { name: 'Apply' }));
+    await applyKeeping(user);
     await screen.findByText('Step 3 of 3: Apply');
     await tick();
 
-    expect(await screen.findAllByText('No new media to add')).not.toHaveLength(0);
-    expect(screen.queryByText(/Fetched images added/)).not.toBeInTheDocument();
+    expect(await screen.findAllByText(text)).not.toHaveLength(0);
   });
 
   it('shows the server failure message verbatim with Retry, and Retry starts the job again', async () => {
@@ -733,7 +849,7 @@ describe('apply job', () => {
     });
     const { user } = renderModal();
     await reachReview(user);
-    await user.click(screen.getByRole('button', { name: 'Apply' }));
+    await applyKeeping(user);
     await screen.findByText('Step 3 of 3: Apply');
     await tick();
 
@@ -745,6 +861,7 @@ describe('apply job', () => {
 
     await user.click(screen.getByRole('button', { name: 'Retry' }));
     await waitFor(() => expect(acceptCalls(calls)).toHaveLength(2));
+    expect(acceptCalls(calls)[1].body?.previous_assets).toBe('keep');
     expect(await screen.findByText('Step 3 of 3: Apply')).toBeInTheDocument();
   });
 
@@ -754,7 +871,7 @@ describe('apply job', () => {
     });
     const { user } = renderModal();
     await reachReview(user);
-    await user.click(screen.getByRole('button', { name: 'Apply' }));
+    await applyKeeping(user);
     await screen.findByText('Step 3 of 3: Apply');
     await tick();
 
@@ -769,11 +886,11 @@ describe('apply job', () => {
   it('lets the user close while it runs, keeps polling, and toasts on completion', async () => {
     const onSuccess = vi.fn();
     const calls = mockApi({
-      statuses: [job({ state: 'running', done: 1 }), job({ state: 'done', done: 3 })],
+      statuses: [job({ state: 'running', done: 1 }), job({ state: 'done', done: 3, result: DONE })],
     });
     const { user, onClose } = renderModal({ onSuccess });
     await reachReview(user);
-    await user.click(screen.getByRole('button', { name: 'Apply' }));
+    await applyKeeping(user);
     await screen.findByText('Step 3 of 3: Apply');
     onSuccess.mockClear();
 
@@ -784,7 +901,7 @@ describe('apply job', () => {
     await tick();
     await tick();
     expect(calls.filter((c) => c.url === JOB).length).toBeGreaterThanOrEqual(2);
-    expect(await screen.findByText('Fetched images added to "Doom".')).toBeInTheDocument();
+    expect(await screen.findByText('Added 3 new images to "Doom".')).toBeInTheDocument();
     expect(onSuccess).toHaveBeenCalledTimes(1);
   });
 
@@ -792,7 +909,7 @@ describe('apply job', () => {
     mockApi({ statuses: [job({ state: 'running', done: 1 })] });
     const { user } = renderModal();
     await reachReview(user);
-    await user.click(screen.getByRole('button', { name: 'Apply' }));
+    await applyKeeping(user);
     await screen.findByText('Step 3 of 3: Apply');
     await user.click(screen.getByRole('button', { name: 'Close' }));
 
@@ -812,7 +929,7 @@ describe('apply job', () => {
     });
     const { user } = renderModal();
     await reachReview(user);
-    await user.click(screen.getByRole('button', { name: 'Apply' }));
+    await applyKeeping(user);
     await screen.findByText('Step 3 of 3: Apply');
     await user.click(screen.getByRole('button', { name: 'Close' }));
 
@@ -824,7 +941,7 @@ describe('apply job', () => {
     const calls = mockApi();
     const { user } = renderModal();
     await reachReview(user);
-    await user.click(screen.getByRole('button', { name: 'Apply' }));
+    await applyKeeping(user);
     await screen.findByText('Step 3 of 3: Apply');
 
     const accept = acceptCalls(calls)[0];

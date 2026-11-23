@@ -10,12 +10,7 @@ import type { RatingChangeDetail } from '@/hooks/useRatingChangeConfirm';
 import { FetchApplyStep } from './FetchApplyStep';
 import { FetchReviewStep } from './FetchReviewStep';
 import { FetchSearchStep } from './FetchSearchStep';
-import { PreviousAssetsPanel } from './PreviousAssetsPanel';
-import {
-  PREVIOUS_ASSETS_ERROR_TYPE,
-  previousAssetsCount,
-  type PreviousAssetsChoice,
-} from './previousAssets';
+import { PreviousAssetsPanel, type PreviousAssetsChoice } from './PreviousAssetsPanel';
 import { webLinks } from './externalLinks';
 import {
   buildEnrichPayload,
@@ -32,8 +27,12 @@ import {
   type SearchResult,
 } from './metadataReview';
 import type { GameItemBundleData } from './CollectionCard';
+import { resolveDisplayLeaf } from '../types';
 
 type Phase = 'search' | 'review' | 'apply';
+
+// error_type of the backend's 409 for an apply already running, shown inline.
+const APPLY_RUNNING_ERROR_TYPE = 'apply_already_running';
 
 const STEP_LABELS: Record<Phase, string> = {
   search: 'Step 1 of 3: Search',
@@ -63,9 +62,9 @@ function readCachedResults(storageKey: string): SearchResult[] | null {
   }
 }
 
-async function requestDetails(gameId: number): Promise<GameDetails> {
+async function requestDetails(gameId: number, bundleId: number): Promise<GameDetails> {
   const data = await apiFetch<GameDetails>(
-    `/api/v1/game-items/metadata-details?game_id=${gameId}`,
+    `/api/v1/game-items/metadata-details?game_id=${gameId}&bundle_id=${bundleId}`,
     {
       timeoutMs: METADATA_LOOKUP_TIMEOUT_MS,
     },
@@ -167,9 +166,7 @@ function FetchMetadataFlow({
   const [applyError, setApplyError] = useState<string | null>(null);
   const [ratingConflict, setRatingConflict] = useState<RatingChangeDetail | null>(null);
   const [confirmRating, setConfirmRating] = useState(false);
-  // Set from a previous-assets 409: how many fetched images the linked media
-  // already holds, while the Replace / Keep choice is shown.
-  const [existingCount, setExistingCount] = useState<number | null>(null);
+  // Chosen up front in Review, no default; sent as previous_assets on apply.
   const [previousChoice, setPreviousChoice] = useState<PreviousAssetsChoice | undefined>();
 
   const current: CurrentMetadata = {
@@ -182,7 +179,13 @@ function FetchMetadataFlow({
     content_rating: bundle.content_rating,
   };
   const fields = details ? buildReviewFields(current, details) : [];
+  const hasCover = Boolean(
+    resolveDisplayLeaf(bundle.items, bundle.display_disk_id, bundle.launch_disk_id)?.cover_art_path,
+  );
   const status = job.status;
+  // Nothing to replace: Keep is sent without asking. An unknown count still asks.
+  const nothingFetched = details?.previous_assets_count === 0;
+  const previousAssets: PreviousAssetsChoice | undefined = nothingFetched ? 'keep' : previousChoice;
 
   function showDetails(loaded: GameDetails) {
     const picked = defaultAssetSelection(loaded.assets);
@@ -193,11 +196,10 @@ function FetchMetadataFlow({
       links: true,
     });
     setAssetSelected(picked);
-    setCoverUrl(defaultCoverUrl(loaded.assets, picked));
+    setCoverUrl(defaultCoverUrl(loaded.assets, picked, hasCover));
     setRatingConflict(null);
     setConfirmRating(false);
     setApplyError(null);
-    setExistingCount(null);
     setPhase('review');
   }
 
@@ -205,7 +207,7 @@ function FetchMetadataFlow({
     setFetching(true);
     setLookupError(null);
     try {
-      showDetails(await requestDetails(gameId));
+      showDetails(await requestDetails(gameId, bundle.id));
     } catch (err) {
       setLookupError(lookupErrorMessage(err, 'Failed to fetch details.'));
     } finally {
@@ -216,7 +218,7 @@ function FetchMetadataFlow({
   useEffect(() => {
     if (autoLoadId == null) return;
     let stale = false;
-    requestDetails(autoLoadId)
+    requestDetails(autoLoadId, bundle.id)
       .then((loaded) => !stale && showDetails(loaded))
       .catch((err) => !stale && setLookupError(lookupErrorMessage(err, 'Failed to fetch details.')))
       .finally(() => !stale && setFetching(false));
@@ -252,7 +254,6 @@ function FetchMetadataFlow({
     setDetails(null);
     setLookupError(null);
     setApplyError(null);
-    setExistingCount(null);
   }
 
   function toggleAsset(url: string, on: boolean) {
@@ -261,7 +262,7 @@ function FetchMetadataFlow({
     if (on) next.add(url);
     else next.delete(url);
     setAssetSelected(next);
-    if (coverUrl === url && !on) setCoverUrl(defaultCoverUrl(details.assets, next));
+    if (coverUrl === url && !on) setCoverUrl(defaultCoverUrl(details.assets, next, hasCover));
   }
 
   function changeSelection(next: EnrichSelection) {
@@ -272,43 +273,23 @@ function FetchMetadataFlow({
     }
   }
 
-  async function startJob(previous?: PreviousAssetsChoice) {
-    if (!details) return;
+  async function startJob() {
+    if (!details || !previousAssets) return;
     const chosen = details.assets.filter((a) => assetSelected.has(a.url));
-    try {
-      const started = await apiFetch<{ job_id: string }>(
-        `/api/v1/game-items/${bundle.id}/accept-metadata-assets`,
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            assets: chosen,
-            ...(previous ? { previous_assets: previous } : {}),
-            ...(coverUrl ? { cover_asset_url: coverUrl } : {}),
-          }),
-          quietErrorTypes: [PREVIOUS_ASSETS_ERROR_TYPE],
-        },
-      );
-      setPreviousChoice(previous);
-      setExistingCount(null);
-      job.track(started.job_id, chosen.length);
-      setPhase('apply');
-    } catch (err) {
-      const existing = previousAssetsCount(err);
-      if (existing === null || previous !== undefined) throw err;
-      setExistingCount(existing);
-    }
-  }
-
-  async function handleChoose(previous?: PreviousAssetsChoice) {
-    setApplying(true);
-    setApplyError(null);
-    try {
-      await startJob(previous);
-    } catch (err) {
-      setApplyError(err instanceof Error ? err.message : 'Failed to start applying images.');
-    } finally {
-      setApplying(false);
-    }
+    const started = await apiFetch<{ job_id: string }>(
+      `/api/v1/game-items/${bundle.id}/accept-metadata-assets`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          assets: chosen,
+          previous_assets: previousAssets,
+          ...(coverUrl ? { cover_asset_url: coverUrl } : {}),
+        }),
+        quietErrorTypes: [APPLY_RUNNING_ERROR_TYPE],
+      },
+    );
+    job.track(started.job_id, chosen.length);
+    setPhase('apply');
   }
 
   async function handleApply() {
@@ -324,30 +305,28 @@ function FetchMetadataFlow({
         selection,
         confirmRatingChange: confirmRating,
       });
-      if (payload) {
-        try {
-          await apiFetch('/api/v1/game-items/enrich', {
-            method: 'POST',
-            body: JSON.stringify(payload),
-            quietErrorTypes: [RATING_CHANGE_ERROR_TYPE],
-          });
-        } catch (err) {
-          const conflict = ratingChangeDetail(err);
-          if (!conflict) throw err;
-          setRatingConflict(conflict);
-          setConfirmRating(false);
-          return;
-        }
-        sessionStorage.removeItem(storageKey);
-        setRatingConflict(null);
-        onSuccess();
+      try {
+        await apiFetch('/api/v1/game-items/enrich', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+          quietErrorTypes: [RATING_CHANGE_ERROR_TYPE],
+        });
+      } catch (err) {
+        const conflict = ratingChangeDetail(err);
+        if (!conflict) throw err;
+        setRatingConflict(conflict);
+        setConfirmRating(false);
+        return;
       }
+      sessionStorage.removeItem(storageKey);
+      setRatingConflict(null);
+      onSuccess();
       if (assetSelected.size === 0) {
         showToast(`Metadata applied: ${details.title ?? bundle.title}`, 'success');
         onClose();
         return;
       }
-      await startJob(previousChoice);
+      await startJob();
     } catch (err) {
       setApplyError(err instanceof Error ? err.message : 'Failed to apply metadata.');
     } finally {
@@ -355,10 +334,18 @@ function FetchMetadataFlow({
     }
   }
 
-  function handleRetry() {
+  async function handleRetry() {
     job.reset();
     setPhase('review');
-    void handleChoose(previousChoice);
+    setApplying(true);
+    setApplyError(null);
+    try {
+      await startJob();
+    } catch (err) {
+      setApplyError(err instanceof Error ? err.message : 'Failed to start applying images.');
+    } finally {
+      setApplying(false);
+    }
   }
 
   const lookingUp = searching || fetching;
@@ -372,9 +359,11 @@ function FetchMetadataFlow({
   const imageCount = assetSelected.size;
   const needsRatingConfirm = ratingConflict != null && selection.rating && !confirmRating;
   const nothingToApply = checkedCount === 0 && imageCount === 0;
+  const needsChoice = imageCount > 0 && !previousAssets;
 
   function summary(): string {
     if (nothingToApply) return 'Nothing is selected to apply.';
+    if (needsChoice) return 'Choose what happens to previously fetched images to continue.';
     const parts: string[] = [];
     if (checkedCount > 0)
       parts.push(`update ${checkedCount} field${checkedCount === 1 ? '' : 's'}`);
@@ -423,30 +412,6 @@ function FetchMetadataFlow({
         )}
       </>
     );
-  } else if (phase === 'review' && existingCount !== null) {
-    footer = (
-      <>
-        <Button variant="secondary" onClick={() => setExistingCount(null)} disabled={applying}>
-          Back
-        </Button>
-        <Button
-          variant="secondary"
-          onClick={() => void handleChoose('keep')}
-          disabled={applying}
-          loading={applying}
-        >
-          Keep and add new
-        </Button>
-        <Button
-          variant="destructive"
-          onClick={() => void handleChoose('replace')}
-          disabled={applying}
-          loading={applying}
-        >
-          Replace
-        </Button>
-      </>
-    );
   } else if (phase === 'review') {
     footer = (
       <>
@@ -455,7 +420,7 @@ function FetchMetadataFlow({
         </Button>
         <Button
           onClick={() => void handleApply()}
-          disabled={applying || nothingToApply || needsRatingConfirm}
+          disabled={applying || nothingToApply || needsRatingConfirm || needsChoice}
           loading={applying}
         >
           Apply
@@ -478,7 +443,7 @@ function FetchMetadataFlow({
           </Button>
         )}
         {status && (status.state === 'failed' || status.state === 'cancelled') && (
-          <Button onClick={handleRetry}>Retry</Button>
+          <Button onClick={() => void handleRetry()}>Retry</Button>
         )}
       </>
     );
@@ -547,10 +512,16 @@ function FetchMetadataFlow({
             onToggleAsset={toggleAsset}
             coverUrl={coverUrl}
             onCoverChange={setCoverUrl}
-            disabled={applying || existingCount !== null}
+            disabled={applying}
           />
-          {existingCount !== null && (
-            <PreviousAssetsPanel count={existingCount} coverChosen={coverUrl != null} />
+          {imageCount > 0 && !nothingFetched && (
+            <PreviousAssetsPanel
+              count={details.previous_assets_count}
+              value={previousChoice}
+              onChange={setPreviousChoice}
+              coverChosen={coverUrl != null}
+              disabled={applying}
+            />
           )}
           <p className="text-xs text-neutral-400">{summary()}</p>
         </>

@@ -167,7 +167,8 @@ class TestLimits:
             _apply(db, game, _assets(_url(0)))
 
         assert exc_info.value.status_code == 409
-        assert "already running" in exc_info.value.detail
+        assert exc_info.value.detail["error_type"] == "apply_already_running"
+        assert "already running" in exc_info.value.detail["message"]
         assert env.fetched == []
 
     def test_concurrent_apply_into_a_shared_media_bundle_is_409(self, db, env, monkeypatch):
@@ -252,6 +253,29 @@ class TestFetchCreatedItems:
         again = _apply(db, game, _assets(_url(0)))
 
         assert db.query(MediaItem).filter(MediaItem.media_item_bundle_id == again.id).count() == 2
+
+    def test_fetched_count_is_what_replace_removes(self, db, env):
+        from backend.models.media import MediaItem
+        from backend.service.games.media_link import fetched_count
+
+        game = _game(db)
+        assert fetched_count(game.id, db) == 0
+        bundle = _apply(db, game, _assets(_url(0), _url(1)))
+        db.add(
+            MediaItem(
+                title="Scan",
+                media_kind="image",
+                file_path=str(env.media / "scan.jpg"),
+                media_item_bundle_id=bundle.id,
+            )
+        )
+        db.commit()
+
+        count = fetched_count(game.id, db)
+        after = _apply(db, game, _assets(_url(2)), previous_assets="replace")
+
+        assert count == 2
+        assert sorted(i.source_url or "manual" for i in after.items) == sorted(["manual", _url(2)])
 
     def test_keep_adds_only_new_urls(self, db, env):
         game = _game(db)

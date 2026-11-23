@@ -1428,9 +1428,11 @@ describe('CollectionDetail (mutation path)', () => {
       expect(await screen.findByRole('button', { name: 'Apply' })).toBeInTheDocument();
       expect(screen.getByRole('button', { name: 'Wrong match? Search again' })).toBeInTheDocument();
       expect(calls.some((c) => c.url.startsWith('/api/v1/game-items/metadata-search'))).toBe(false);
-      expect(calls.some((c) => c.url === '/api/v1/game-items/metadata-details?game_id=501')).toBe(
-        true,
-      );
+      expect(
+        calls.some((c) =>
+          /^\/api\/v1\/game-items\/metadata-details\?game_id=501&bundle_id=\d+$/.test(c.url),
+        ),
+      ).toBe(true);
     });
 
     it('opens on Search when the stored provider is not the active one', async () => {

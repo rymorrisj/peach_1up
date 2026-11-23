@@ -7,7 +7,6 @@ import {
   defaultCoverUrl,
   defaultFieldSelection,
   defaultRatingSelected,
-  normalizeContentRating,
   uniqueAssets,
   type CurrentMetadata,
   type GameDetails,
@@ -30,6 +29,7 @@ const DETAILS: GameDetails = {
   release_date: '1993-12-10',
   overview: 'A classic.',
   rating: 'M - Mature 17+',
+  normalized_rating: 'M',
   genres: ['Action'],
   developer: 'id Software',
   publisher: 'id Software',
@@ -84,21 +84,16 @@ describe('field defaults', () => {
 });
 
 describe('rating', () => {
-  it('normalises provider strings onto the known list', () => {
-    expect(normalizeContentRating('M - Mature 17+')).toBe('M');
-    expect(normalizeContentRating('E10+ - Everyone 10+')).toBe('E10+');
-    expect(normalizeContentRating('pegi 16')).toBe('PEGI 16');
-    expect(normalizeContentRating('ESRB: T')).toBeNull();
-    expect(normalizeContentRating('Unrated')).toBeNull();
-    expect(normalizeContentRating('  ')).toBeNull();
-    expect(normalizeContentRating(null)).toBeNull();
-  });
-
-  it('starts checked when the game has no rating or the normalised rating matches', () => {
+  it('starts checked when the game has no rating or the backend rating matches', () => {
     expect(defaultRatingSelected(null, DETAILS)).toBe(true);
     expect(defaultRatingSelected('M', DETAILS)).toBe(true);
     expect(defaultRatingSelected('T', DETAILS)).toBe(false);
-    expect(defaultRatingSelected(null, { ...DETAILS, rating: null })).toBe(false);
+  });
+
+  it('never selects a rating the backend did not recognise', () => {
+    const unrecognised = { ...DETAILS, normalized_rating: null };
+    expect(defaultRatingSelected(null, unrecognised)).toBe(false);
+    expect(defaultRatingSelected(null, { ...unrecognised, rating: null })).toBe(false);
   });
 });
 
@@ -124,8 +119,13 @@ describe('buildEnrichPayload', () => {
     links: false,
   };
 
-  it('returns null when nothing is checked', () => {
-    expect(buildEnrichPayload({ ...base, selection: none })).toBeNull();
+  it('sends only the match identity when no row is checked', () => {
+    expect(buildEnrichPayload({ ...base, selection: none })).toEqual({
+      entity_type: 'game_item_bundle',
+      entity_id: 1,
+      metadata_source: 'TheGamesDB',
+      external_game_id: 5,
+    });
   });
 
   it('sends only checked rows, plus the match identity', () => {
@@ -152,7 +152,19 @@ describe('buildEnrichPayload', () => {
       selection: { ...none, rating: true },
       confirmRatingChange: true,
     });
-    expect(on).toMatchObject({ content_rating: 'M - Mature 17+', confirm_rating_change: true });
+    expect(on).toMatchObject({ content_rating: 'M', confirm_rating_change: true });
+  });
+
+  it('never writes the raw rating when the backend did not recognise it', () => {
+    const payload = buildEnrichPayload({
+      ...base,
+      details: { ...DETAILS, normalized_rating: null },
+      selection: { ...none, rating: true },
+    });
+    expect(payload).not.toHaveProperty('content_rating');
+    expect(
+      countCheckedItems(fields, { ...DETAILS, normalized_rating: null }, { ...none, rating: true }),
+    ).toBe(0);
   });
 
   it('sends external_links only when the links row is checked', () => {
@@ -206,9 +218,15 @@ describe('asset selection', () => {
     const front = asset('boxart_front', 1);
     const cover = asset('cover', 1);
     const shot = asset('screenshot', 1);
-    expect(defaultCoverUrl([shot, front, cover], new Set([front.url, cover.url]))).toBe(front.url);
-    expect(defaultCoverUrl([shot, front, cover], new Set([cover.url]))).toBe(cover.url);
-    expect(defaultCoverUrl([shot, front], new Set([shot.url]))).toBeNull();
+    const all = [shot, front, cover];
+    expect(defaultCoverUrl(all, new Set([front.url, cover.url]), false)).toBe(front.url);
+    expect(defaultCoverUrl(all, new Set([cover.url]), false)).toBe(cover.url);
+    expect(defaultCoverUrl([shot, front], new Set([shot.url]), false)).toBeNull();
+  });
+
+  it('leaves the cover as it is when the game already has one', () => {
+    const front = asset('boxart_front', 1);
+    expect(defaultCoverUrl([front], new Set([front.url]), true)).toBeNull();
   });
 
   it('drops duplicate urls', () => {

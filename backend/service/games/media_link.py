@@ -59,6 +59,8 @@ STAGING_STALE_SECONDS = ACCEPT_ALL_TIME_BUDGET_SECONDS + 3600.0
 PreviousAssets = Literal["replace", "keep"]
 # error_type of the structured 409 asking the client to choose Replace or Keep.
 PREVIOUS_ASSETS_ERROR_TYPE = "previous_assets_choice_required"
+# error_type of the 409 for an apply that is already running, so the client can show it inline.
+APPLY_RUNNING_ERROR_TYPE = "apply_already_running"
 
 CANCELLED_CODE = "cancelled"
 
@@ -142,7 +144,10 @@ def _acquire(key: LockKey, held: list[LockKey], acquired_at: float) -> None:
             if acquired_at - taken_at < LOCK_STALE_SECONDS:
                 raise HTTPException(
                     status_code=409,
-                    detail="An Accept All for this game's media is already running. Wait for it to finish.",
+                    detail={
+                        "error_type": APPLY_RUNNING_ERROR_TYPE,
+                        "message": "An Accept All for this game's media is already running. Wait for it to finish.",
+                    },
                 )
             logger.warning("Released stale apply lock %s held for %.0f seconds", key, acquired_at - taken_at)
         _running_applies[key] = acquired_at
@@ -167,6 +172,11 @@ def _linked_bundle(game_item_bundle_id: int, db: "Session") -> Optional["MediaIt
 
 def _fetched_items(bundle: Optional["MediaItemBundle"]) -> list["MediaItem"]:
     return [i for i in bundle.items if i.source_url] if bundle is not None else []
+
+
+def fetched_count(game_item_bundle_id: int, db: "Session") -> int:
+    """How many fetch-created items a Replace would remove for this game."""
+    return len(_fetched_items(_linked_bundle(game_item_bundle_id, db)))
 
 
 def _cover_candidate(items: list) -> Optional[str]:

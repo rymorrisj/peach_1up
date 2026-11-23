@@ -1,4 +1,4 @@
-import type { MetadataJobStatus } from '@/hooks/useMetadataApplyJob';
+import { metadataJobSummary, type MetadataJobStatus } from '@/hooks/useMetadataApplyJob';
 
 interface FetchApplyStepProps {
   status: MetadataJobStatus;
@@ -12,7 +12,7 @@ function headline(status: MetadataJobStatus): string {
     case 'running':
       return status.cancel_requested ? 'Cancelling' : 'Downloading images';
     case 'done':
-      return status.done === 0 ? 'No new media to add' : `Added ${status.done} of ${status.total}`;
+      return metadataJobSummary(status.result);
     case 'cancelled':
       return 'Cancelled. Nothing was added.';
     default:

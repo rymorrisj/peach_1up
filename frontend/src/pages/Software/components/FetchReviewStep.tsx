@@ -4,7 +4,6 @@ import { ratingChangeReasonText, type RatingChangeDetail } from '@/hooks/useRati
 import { FetchAssetPicker } from './FetchAssetPicker';
 import { webLinks } from './externalLinks';
 import {
-  normalizeContentRating,
   type EnrichSelection,
   type FieldKey,
   type GameDetails,
@@ -99,14 +98,14 @@ export function FetchReviewStep({
 }: FetchReviewStepProps) {
   const unresolvedGenreIds = details.unresolved_genre_ids ?? [];
   const fetchedRating = details.rating?.trim() ? details.rating.trim() : '';
-  const normalizedRating = normalizeContentRating(fetchedRating);
+  const normalizedRating = details.normalized_rating;
   const ratingText = !fetchedRating
     ? ''
     : normalizedRating
       ? normalizedRating === fetchedRating
         ? normalizedRating
         : `${normalizedRating} (from "${fetchedRating}")`
-      : `Not recognised (from "${fetchedRating}"), it would be stored as unrated`;
+      : `Not recognised (from "${fetchedRating}"), it will not be applied`;
   const currentLinkCount = webLinks(currentLinks).length;
 
   function setField(key: FieldKey, on: boolean) {
@@ -134,7 +133,7 @@ export function FetchReviewStep({
           onChange={(on) => onSelectionChange({ ...selection, rating: on })}
           current={currentRating ?? ''}
           fetched={ratingText}
-          disabled={disabled}
+          disabled={disabled || !normalizedRating}
         >
           {ratingConflict && selection.rating && (
             <div
