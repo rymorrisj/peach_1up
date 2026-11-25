@@ -448,9 +448,48 @@ class TestLeafPatchExecutablePath:
         resp = self._patch(c, leaf, games_root / "doom" / "missing.exe")
 
         assert resp.status_code == 400, resp.text
-        assert resp.json()["detail"] == "executable_path does not exist."
+        assert resp.json()["detail"] == "executable_path is not a usable file."
         db.refresh(leaf)
         assert leaf.executable_path is None
+
+    def test_missing_folder_and_hidden_owned_file_inside_the_library_answer_alike(self, http_client, games_root):
+        hidden_file = games_root / "secret.exe"
+        hidden_file.write_bytes(b"MZ")
+        hidden_file = hidden_file.resolve()
+        folder = games_root / "folder"
+        folder.mkdir()
+        c, db, app = http_client
+        user = _make_user(db, can_manage_game=True)
+        _set_active_user(app, user)
+        hidden = _make_game_bundle(db, slug="hidden")
+        _make_leaf(db, hidden, cover_art_path=str(hidden_file))
+        _restrict(db, user, hidden)
+        leaf = _make_leaf(db, _make_game_bundle(db, slug="seen"))
+
+        responses = [self._patch(c, leaf, p) for p in (games_root / "missing.exe", folder, hidden_file)]
+
+        assert {r.status_code for r in responses} == {400}
+        assert len({r.text for r in responses}) == 1
+        assert "secret" not in responses[2].text
+        db.refresh(leaf)
+        assert leaf.executable_path is None
+
+    def test_the_owner_may_point_at_a_file_hidden_from_others(self, http_client, games_root):
+        hidden_file = games_root / "secret.exe"
+        hidden_file.write_bytes(b"MZ")
+        hidden_file = hidden_file.resolve()
+        c, db, app = http_client
+        _set_active_user(app, _make_user(db, is_owner=True))
+        hidden = _make_game_bundle(db, slug="hidden")
+        _make_leaf(db, hidden, cover_art_path=str(hidden_file))
+        _restrict(db, _make_user(db, name="Other"), hidden)
+        leaf = _make_leaf(db, _make_game_bundle(db, slug="seen"))
+
+        resp = self._patch(c, leaf, hidden_file)
+
+        assert resp.status_code == 200, resp.text
+        db.refresh(leaf)
+        assert leaf.executable_path == str(hidden_file)
 
     def test_unparseable_path_is_a_generic_400(self, http_client, games_root):
         c, _, leaf = self._owner_and_leaf(http_client)

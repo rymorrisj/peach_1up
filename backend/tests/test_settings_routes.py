@@ -196,9 +196,48 @@ class TestPatchSettingsGate:
 class _RecordingSettings:
     def __init__(self):
         self.flags: list[tuple[str, object]] = []
+        self.paths: list[tuple[str, str]] = []
 
     def set_flag(self, key, value):
         self.flags.append((key, value))
+
+    def set_path(self, key, value):
+        self.paths.append((key, value))
+
+
+class TestBlankLibraryPath:
+    @pytest.mark.parametrize("value", ["", "   ", None])
+    def test_patch_refuses_blank_with_422_before_any_write(self, http_client, monkeypatch, value):
+        from backend.api.routes import settings as settings_routes
+
+        c, db, app = http_client
+        _set_active_user(app, _make_user(db, can_manage_settings=True))
+        recorder = _RecordingSettings()
+        monkeypatch.setattr(settings_routes, "get_settings", lambda: recorder)
+
+        resp = c.patch(
+            "/api/v1/settings",
+            json={"updates": {"metadata_provider": "igdb", "LIBRARY_PATH": value}},
+        )
+
+        assert resp.status_code == 422, resp.text
+        assert resp.json()["detail"] == "LIBRARY_PATH cannot be blank."
+        assert recorder.flags == []
+        assert recorder.paths == []
+
+    @pytest.mark.parametrize("value", ["", "   "])
+    def test_set_path_refuses_blank_and_keeps_the_stored_value(self, tmp_path, monkeypatch, value):
+        import backend.service.utils.settings as settings_state
+
+        persisted: list = []
+        monkeypatch.setattr(settings_state, "_state", {"LIBRARY_PATH": str(tmp_path)})
+        monkeypatch.setattr(settings_state, "_persist", lambda key, val: persisted.append((key, val)))
+
+        with pytest.raises(ValueError, match="LIBRARY_PATH cannot be blank"):
+            settings_state.set_path("LIBRARY_PATH", value)
+
+        assert settings_state._state["LIBRARY_PATH"] == str(tmp_path)
+        assert persisted == []
 
 
 class TestMetadataFetchEnabledSetting:

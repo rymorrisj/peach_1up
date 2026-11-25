@@ -39,6 +39,7 @@ from backend.service.games import cover_from_media
 from backend.service.games import items as lib_svc
 from backend.service.games import path_import
 from backend.service.media.delete import log_delete
+from backend.service.media.file_access import reject_hidden_path
 from backend.service.media.rating_change_guard import (
     game_removal_effects,
     require_rating_change_confirmation,
@@ -60,6 +61,7 @@ _scan_lock = threading.Lock()
 
 _SCAN_RATE_LIMIT = 5
 _SCAN_RATE_WINDOW_SECONDS = 60.0
+_SCAN_FAILED = "Scan could not complete"
 
 _PATH_IMPORT_RATE_LIMIT = 10
 _PATH_IMPORT_RATE_WINDOW_SECONDS = 60.0
@@ -139,6 +141,7 @@ def create_game_item_bundle(
     active_user: UserItem = require_permission("can_manage_game"),
 ):
     """Create a collection-of-one from a single media path."""
+    reject_hidden_path(body.file_path, active_user, db)
     try:
         collection = lib_svc._ingest_media_entry(
             body.file_path,
@@ -188,6 +191,7 @@ def import_from_path(
     # in a request body actually came from that browser call.
     if not is_within_roots(resolved, allowed_browse_roots()):
         raise HTTPException(status_code=400, detail="Path is outside the permitted directories.")
+    reject_hidden_path(body.source_path, active_user, db)
     if resolved.is_symlink():
         raise HTTPException(status_code=400, detail="Symlinked paths cannot be imported directly.")
     if not resolved.exists():
@@ -356,11 +360,11 @@ def trigger_scan(
         # This route is games-only today (mounted at /api/v1/game-items/scan).
         resolved = _resolve_scan_directory("games")
         job_id = jobs.create("scan", message="Scanning media library…", user_id=active_user.id)
-    background_tasks.add_task(_run_scan, str(resolved), job_id)
+    background_tasks.add_task(_run_scan, str(resolved), job_id, active_user.is_owner)
     return {"started": True, "directory": str(resolved), "job_id": job_id}
 
 
-def _run_scan(directory: str, job_id: str | None = None) -> None:
+def _run_scan(directory: str, job_id: str | None = None, is_owner: bool = False) -> None:
     """
     Phase 1: walk the media directory, dedup against the DB, run platform detection,
     and store a preview list. Does NOT write to the DB. Reports progress into the
@@ -368,6 +372,7 @@ def _run_scan(directory: str, job_id: str | None = None) -> None:
     centre.
     """
     from backend.core.database import get_engine
+    from backend.service.games.accept_all_job import classify_error
     from backend.service.games.items import best_detect_path
     from backend.service.utils.detection import resolve_ps3_target
     from backend.service.utils.detection.formatscout_adapter import detect_media
@@ -377,6 +382,7 @@ def _run_scan(directory: str, job_id: str | None = None) -> None:
     base_path = Path(directory).resolve()
     preview: list[dict] = []
     error_msg: str | None = None
+    error_code = "internal_error"
     cancelled = False
 
     try:
@@ -464,9 +470,12 @@ def _run_scan(directory: str, job_id: str | None = None) -> None:
 
     except HTTPException as exc:
         logger.warning("Scan failed: %s", exc.detail)
-        error_msg = str(exc.detail)
-    except Exception:
+        error_code = classify_error(exc, "The server")[0]
+        # The detail can name a file or game the triggering user may not see.
+        error_msg = str(exc.detail) if is_owner else _SCAN_FAILED
+    except Exception as exc:
         logger.exception("Scan failed")
+        error_code = classify_error(exc, "The server")[0]
         error_msg = "The scan failed. See the server log."
     finally:
         # Running/error state lives in the job itself now (core.jobs), there
@@ -475,6 +484,7 @@ def _run_scan(directory: str, job_id: str | None = None) -> None:
             if cancelled:
                 jobs.cancel(job_id, message="Scan cancelled.")
             elif error_msg is not None:
+                jobs.update(job_id, meta={"error": {"code": error_code, "message": error_msg}})
                 jobs.fail(job_id, error_msg)
             else:
                 jobs.complete(
@@ -488,7 +498,7 @@ def _run_scan(directory: str, job_id: str | None = None) -> None:
 def import_scan_results(
     body: ScanImportBody,
     db: Session = Depends(get_db),
-    _: UserItem = require_permission("can_manage_game"),
+    active_user: UserItem = require_permission("can_manage_game"),
 ):
     """
     Phase 2: import the user-selected paths from the Phase 1 preview. Each import
@@ -504,6 +514,8 @@ def import_scan_results(
         _SlugCollision,
     )
 
+    for item in body.selected:
+        reject_hidden_path(item.path, active_user, db)
     used_slugs: set[str] = {s for (s,) in db.query(GameItemBundle.slug).filter(GameItemBundle.slug.isnot(None)).all()}
 
     imported = 0

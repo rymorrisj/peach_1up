@@ -176,6 +176,10 @@ def patch_settings(body: SettingsPatch, active_user: UserItem = require_permissi
                     f"{value!r}. Expected one of {sorted(LAUNCH_HISTORY_RETENTION_VALUES)}."
                 ),
             )
+    if "LIBRARY_PATH" in body.updates:
+        raw = body.updates["LIBRARY_PATH"]
+        if not isinstance(raw, str) or not raw.strip():
+            raise HTTPException(status_code=422, detail="LIBRARY_PATH cannot be blank.")
     svc = get_settings()
     for key, value in body.updates.items():
         if key in _ALL_PATH_KEYS:

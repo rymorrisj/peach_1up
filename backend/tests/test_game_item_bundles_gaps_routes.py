@@ -404,3 +404,34 @@ class TestTriggerScanJobTiming:
         assert job is not None
         assert job["status"] == "processing"
         assert job["kind"] == "scan"
+
+    @pytest.mark.parametrize(
+        ("is_owner", "expected"),
+        [
+            (False, "Scan could not complete"),
+            (True, "Cannot find secret-game.iso, did you move or rename it?"),
+        ],
+    )
+    def test_scan_failure_names_a_file_only_to_the_owner(self, tmp_path, monkeypatch, is_owner, expected):
+        from fastapi import HTTPException
+        from sqlmodel import create_engine
+        import backend.core.database as database_mod
+        from backend.api.routes import game_item_bundles
+        from backend.core import jobs
+        from backend.service.games.accept_all_job import classify_error
+
+        refusal = HTTPException(status_code=400, detail="Cannot find secret-game.iso, did you move or rename it?")
+
+        def _raise(db):
+            raise refusal
+
+        monkeypatch.setattr(game_item_bundles, "_check_known_items_findable", _raise)
+        monkeypatch.setattr(database_mod, "get_engine", lambda: create_engine("sqlite://"))
+        job_id = jobs.create("scan", message="Scanning", user_id=1)
+
+        game_item_bundles._run_scan(str(tmp_path), job_id, is_owner)
+
+        job = jobs.get(job_id)
+        assert job["status"] == "error"
+        assert job["error"] == expected
+        assert job["meta"]["error"] == {"code": classify_error(refusal, "The server")[0], "message": expected}

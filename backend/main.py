@@ -116,7 +116,9 @@ def serve_media(
         return Response(status_code=404)
     # MED-11: never let the browser second-guess the type, and only plain
     # raster images render inline from our origin. Everything else downloads.
-    headers = {"X-Content-Type-Options": "nosniff"}
+    # no-cache keeps the ETag but forces revalidation, so the visibility check
+    # above runs again before a shared browser reuses a copy.
+    headers = {"X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-cache"}
     if ext in INLINE_IMAGE_TYPES:
         return FileResponse(resolved, media_type=INLINE_IMAGE_TYPES[ext], headers=headers)
     return FileResponse(resolved, headers=headers, filename=resolved.name, content_disposition_type="attachment")

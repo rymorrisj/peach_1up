@@ -330,6 +330,36 @@ class TestMediaRouteVisibility:
 
         assert client.get("/media/art/app.png", headers={"Cookie": cookie}).status_code == 404
 
+    def test_success_is_private_no_cache_with_an_etag_and_errors_are_not(self, media_client, image):
+        client, db = media_client
+        _app_cover(db, "tool", image("app.png"))
+        cookie = {"Cookie": _logged_in_cookie(db, is_owner=False)}
+
+        first = client.get("/media/art/app.png", headers=cookie)
+        again = client.get("/media/art/app.png", headers={**cookie, "If-None-Match": first.headers["etag"]})
+        missing = client.get("/media/art/missing.png", headers=cookie)
+
+        assert first.headers["cache-control"] == "private, no-cache"
+        assert first.headers["etag"] == again.headers["etag"]
+        assert again.headers["cache-control"] == "private, no-cache"
+        assert "cache-control" not in missing.headers
+
+    def test_a_revalidation_runs_the_visibility_check_again(self, media_client, image):
+        from backend.models.media_restriction import MediaRestriction
+        from backend.models.user import UserItem
+
+        client, db = media_client
+        app = _app_cover(db, "tool", image("app.png"))
+        cookie = _logged_in_cookie(db, is_owner=False)
+        etag = client.get("/media/art/app.png", headers={"Cookie": cookie}).headers["etag"]
+
+        db.add(MediaRestriction(user_item_id=db.query(UserItem.id).scalar(), app_item_bundle_id=app.id))
+        db.commit()
+        revalidation = client.get("/media/art/app.png", headers={"Cookie": cookie, "If-None-Match": etag})
+
+        assert revalidation.status_code == 404
+        assert "cache-control" not in revalidation.headers
+
     def test_every_kind_of_visible_owner_is_served(self, media_client, image):
         _, db = media_client
         game = _game_cover(db, "seen", image("game.png"), "E")

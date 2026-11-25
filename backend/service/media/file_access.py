@@ -36,6 +36,7 @@ if TYPE_CHECKING:
 _log = get_logger(__name__)
 
 COVER_REJECTED = "This file cannot be used as cover art."
+PATH_REJECTED = "This path cannot be used."
 
 _OWNING_COLUMNS: dict[type, tuple[str, ...]] = {
     GameItem: ("cover_art_path",),
@@ -87,6 +88,19 @@ def file_visible_to(resolved: Path, viewer: "UserItem", db: "Session") -> bool:
 def file_hidden_from(resolved: Path, viewer: "UserItem", db: "Session") -> bool:
     """True when rows own the file but *viewer* may see none of them."""
     return not file_visible_to(resolved, viewer, db) and _owned(resolved, db, {})
+
+
+def reject_hidden_path(raw: str, viewer: "UserItem", db: "Session") -> None:
+    """422 when *raw* is a file only rows hidden from *viewer* own, so an
+    import by path cannot adopt it. An unparseable path is left to the
+    caller's own validation."""
+    try:
+        hidden = file_hidden_from(normalise_path(raw), viewer, db)
+    except OSError, ValueError:
+        return
+    if hidden:
+        _log.warning("Rejected hidden path %r", raw)
+        raise HTTPException(status_code=422, detail=PATH_REJECTED)
 
 
 def cover_rejected(raw: str) -> HTTPException:

@@ -77,6 +77,18 @@ def _make_item(db, collection_id, **overrides):
     return item
 
 
+def _hide_owned_file(db, viewer, path):
+    """A bundle *viewer* may not see, owning *path* as its cover art."""
+    from backend.models.media_restriction import MediaRestriction
+
+    path.write_bytes(b"png")
+    bundle = _make_collection(db, slug="hidden")
+    _make_item(db, bundle.id, cover_art_path=str(path.resolve()))
+    db.add(MediaRestriction(user_item_id=viewer.id, game_item_bundle_id=bundle.id))
+    db.commit()
+    return path
+
+
 @pytest.fixture
 def http_client(mem_db_session):
     from fastapi import FastAPI
@@ -213,6 +225,25 @@ class TestImportFromPath:
         assert job["status"] == "done", job
         assert job["result"]["title"] == "Game"
 
+    def test_hidden_owned_source_is_refused_for_a_capped_user_and_allowed_for_the_owner(self, client):
+        from backend.core import jobs
+
+        c, db, app, source_dir = client
+        capped = _make_user(db, can_manage_game=True)
+        hidden_file = _hide_owned_file(db, capped, source_dir / "secret.png")
+        body = {"source_path": str(hidden_file), "title": "Mine"}
+
+        _set_active_user(app, capped)
+        refused = c.post("/api/v1/game-items/import-from-path", json=body)
+        _set_active_user(app, _make_user(db, name="Boss", is_owner=True))
+        allowed = c.post("/api/v1/game-items/import-from-path", json=body)
+
+        assert refused.status_code == 422, refused.text
+        assert refused.json()["detail"] == "This path cannot be used."
+        assert str(source_dir) not in refused.text
+        assert allowed.status_code == 202, allowed.text
+        assert [job["id"] for job in jobs.list_recent()] == [allowed.json()["job_id"]]
+
 
 # ---------------------------------------------------------------------------
 # POST /software/scan/import, can_manage_game gate
@@ -275,6 +306,26 @@ class TestScanImport:
 
         created = db.exec(select(GameItemBundle).where(GameItemBundle.title == "Game")).first()
         assert created is not None
+
+    def test_hidden_owned_path_refuses_the_whole_batch_for_a_capped_user(self, client, tmp_path):
+        from backend.models.game import GameItemBundle
+
+        c, db, app = client
+        capped = _make_user(db, can_manage_game=True)
+        hidden_file = _hide_owned_file(db, capped, tmp_path / "secret.png")
+        other = tmp_path / "game.iso"
+        other.write_bytes(b"content")
+        _set_active_user(app, capped)
+        before = db.query(GameItemBundle).count()
+
+        resp = c.post(
+            "/api/v1/game-items/scan/import",
+            json={"selected": [{"path": str(other), "title": "Fine"}, {"path": str(hidden_file), "title": "Mine"}]},
+        )
+
+        assert resp.status_code == 422, resp.text
+        assert resp.json()["detail"] == "This path cannot be used."
+        assert db.query(GameItemBundle).count() == before
 
 
 # ---------------------------------------------------------------------------

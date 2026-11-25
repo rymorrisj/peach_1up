@@ -202,8 +202,53 @@ class TestAppLeafPatch:
         resp = c.patch(f"/api/v1/app-item/{leaf.id}", json={"executable_path": str(missing)})
 
         assert resp.status_code == 400, resp.text
-        assert resp.json()["detail"] == "executable_path does not exist."
+        assert resp.json()["detail"] == "executable_path is not a usable file."
         assert str(app_library) not in resp.text
+
+
+class TestAppCreateFromHiddenPath:
+    def _hidden_image(self, db, app_library, viewer):
+        hidden_image = (app_library / "hidden.exe").resolve()
+        hidden_image.write_bytes(b"MZ")
+        hidden = _make_app_bundle(db, slug="hidden")
+        _make_app_item(db, hidden, cover_art_path=str(hidden_image))
+        _restrict(db, viewer, hidden)
+        return hidden_image
+
+    def test_a_capped_user_cannot_adopt_a_path_owned_by_a_hidden_row(self, http_client, app_library):
+        from backend.models.app import AppItemBundle
+
+        c, db, app = http_client
+        user = _make_user(db, can_manage_app=True)
+        _set_active_user(app, user)
+        hidden_image = self._hidden_image(db, app_library, user)
+        before = db.query(AppItemBundle).count()
+
+        resp = c.post("/api/v1/app-items", json={"title": "Mine", "file_path": str(hidden_image), "platform": "winxp"})
+
+        assert resp.status_code == 422, resp.text
+        assert resp.json()["detail"] == "This path cannot be used."
+        assert str(app_library) not in resp.text
+        assert db.query(AppItemBundle).count() == before
+
+    def test_the_owner_may_adopt_it(self, http_client, app_library):
+        c, db, app = http_client
+        hidden_image = self._hidden_image(db, app_library, _make_user(db, name="Other"))
+        _set_active_user(app, _make_user(db, is_owner=True))
+
+        resp = c.post("/api/v1/app-items", json={"title": "Mine", "file_path": str(hidden_image), "platform": "winxp"})
+
+        assert resp.status_code == 201, resp.text
+
+    def test_a_path_no_row_owns_behaves_as_before(self, http_client, app_library):
+        c, db, app = http_client
+        _set_active_user(app, _make_user(db, can_manage_app=True))
+        unowned = app_library / "unowned.exe"
+        unowned.write_bytes(b"MZ")
+
+        resp = c.post("/api/v1/app-items", json={"title": "Mine", "file_path": str(unowned), "platform": "winxp"})
+
+        assert resp.status_code == 201, resp.text
 
 
 # ---------------------------------------------------------------------------

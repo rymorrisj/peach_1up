@@ -272,11 +272,13 @@ def set_path(key: str, value: str) -> None:
 
     Raises:
         RuntimeError: If init() has not been called.
-        ValueError: If key is not a recognised path key.
+        ValueError: If key is not a recognised path key, or LIBRARY_PATH is blank.
     """
     state = _require_init()
     if key not in _PATH_KEYS:
         raise ValueError(f"'{key}' is not a recognised path key. Valid path keys: {', '.join(sorted(_PATH_KEYS))}")
+    if key == "LIBRARY_PATH" and not value.strip():
+        raise ValueError("LIBRARY_PATH cannot be blank.")
     if value:
         from backend.service.utils.path_utils import normalise_path
 

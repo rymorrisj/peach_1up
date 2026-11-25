@@ -23,7 +23,7 @@ from backend.models.game import (
     derive_item_type,
 )
 from backend.service.media.delete import should_delete_media
-from backend.service.media.file_access import checked_cover_path
+from backend.service.media.file_access import checked_cover_path, file_hidden_from
 from backend.service.media.file_cleanup import leaf_media_targets, remove_leaf_media
 from backend.service.utils.confirmation_tokens import REJECTED_DETAIL, delete_binding
 from backend.service.utils.confirmation_tokens import consume as _consume
@@ -1630,8 +1630,9 @@ def validate_leaf_paths(fields: dict, contained: Callable[[Path], bool], viewer:
     refused with 503 while SOFTWARE_PATH is unset, so a missing root never
     turns the check off. Containment runs before any existence test and no
     message names a path, so an outside path answers the same whether or not
-    it exists. The detail goes to the log only. Shared by the game and app
-    leaf PATCH.
+    it exists. Inside it, a missing path, a non-file and a file hidden from
+    *viewer* share one 400. The detail goes to the log only. Shared by the
+    game and app leaf PATCH.
     """
     from backend.core.logger import get_logger
     from backend.core.settings import get_settings
@@ -1652,9 +1653,9 @@ def validate_leaf_paths(fields: dict, contained: Callable[[Path], bool], viewer:
     if not contained(resolved):
         log.warning("Rejected executable_path %r: outside the permitted library location", raw)
         raise HTTPException(status_code=422, detail="executable_path is outside the permitted library location.")
-    if not resolved.exists():
-        log.warning("Rejected executable_path %r: does not exist", raw)
-        raise HTTPException(status_code=400, detail="executable_path does not exist.")
+    if not resolved.is_file() or file_hidden_from(resolved, viewer, db):
+        log.warning("Rejected executable_path %r: missing, not a file, or hidden from the caller", raw)
+        raise HTTPException(status_code=400, detail="executable_path is not a usable file.")
     fields["executable_path"] = str(resolved)
 
 

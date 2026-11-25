@@ -25,6 +25,7 @@ from backend.models.pagination import Page
 from backend.models.user import UserItem
 from backend.service.apps import items as app_svc
 from backend.service.media.delete import log_delete
+from backend.service.media.file_access import reject_hidden_path
 from backend.service.utils import confirmation_tokens
 from backend.service.utils.confirmation_tokens import TOKEN_TTL
 from backend.service.utils.sort_utils import apply_bundle_sort
@@ -84,6 +85,7 @@ def create_app_item_bundle(
     db: Session = Depends(get_db),
     active_user: UserItem = require_permission("can_manage_app"),
 ):
+    reject_hidden_path(body.file_path, active_user, db)
     collection = app_svc.create_app_item_bundle(body, db)
     return app_item_bundle_to_read(collection, db, viewer=active_user)
 
