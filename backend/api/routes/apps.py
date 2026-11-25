@@ -24,6 +24,7 @@ from backend.models.app import (
 from backend.models.pagination import Page
 from backend.models.user import UserItem
 from backend.service.apps import items as app_svc
+from backend.service.media.delete import log_delete
 from backend.service.utils import confirmation_tokens
 from backend.service.utils.confirmation_tokens import TOKEN_TTL
 from backend.service.utils.sort_utils import apply_bundle_sort
@@ -121,11 +122,15 @@ def update_app_item_bundle(
 @router.post("/app-item-bundle/{collection_id}/confirm-delete")
 def issue_delete_token(
     collection_id: int,
+    delete_media: bool | None = Query(None),
     db: Session = Depends(get_db),
     active_user: UserItem = require_permission("can_manage_app"),
 ):
-    get_filtered_app_item(collection_id, active_user, db)
-    token = confirmation_tokens.issue("app_item_bundle", collection_id)
+    """The token is bound to the caller, *delete_media* (repeat it on the
+    DELETE) and the bundle's current items."""
+    bundle = get_filtered_app_item(collection_id, active_user, db)
+    bind = confirmation_tokens.delete_binding(active_user.id, delete_media, [leaf.id for leaf in bundle.items])
+    token = confirmation_tokens.issue("app_item_bundle", collection_id, bind=bind)
     return {"confirmation_token": token, "expires_in_seconds": TOKEN_TTL}
 
 
@@ -142,7 +147,10 @@ def delete_app_item_bundle(
     # Checked before the service consumes the token, so a hidden bundle
     # 404s exactly like a missing one and the token stays unspent.
     get_filtered_app_item(collection_id, active_user, db)
-    app_svc.delete_app_item_bundle(collection_id, confirmation_token, db, delete_media=delete_media)
+    removed = app_svc.delete_app_item_bundle(
+        collection_id, confirmation_token, db, user_id=active_user.id, delete_media=delete_media
+    )
+    log_delete(active_user, "app_item_bundle", collection_id, removed)
 
 
 # ---------------------------------------------------------------------------

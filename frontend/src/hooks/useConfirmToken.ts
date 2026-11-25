@@ -17,10 +17,17 @@ export interface ConsumeOptions {
 }
 
 export function useConfirmToken() {
-  async function issue(confirmUrl: string): Promise<string> {
-    const { confirmation_token } = await apiFetch<{ confirmation_token: string }>(confirmUrl, {
-      method: 'POST',
-    });
+  /** The delete token is bound to the delete_media choice, so pass the same
+   *  `deleteMedia` here that `consume` will send. */
+  async function issue(
+    confirmUrl: string,
+    options: { deleteMedia?: boolean } = {},
+  ): Promise<string> {
+    const query = options.deleteMedia === undefined ? '' : `?delete_media=${options.deleteMedia}`;
+    const { confirmation_token } = await apiFetch<{ confirmation_token: string }>(
+      `${confirmUrl}${query}`,
+      { method: 'POST' },
+    );
     return confirmation_token;
   }
 

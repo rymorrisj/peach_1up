@@ -233,7 +233,9 @@ export function EntityListPage<TBundle extends EntityBundleBase>({
       // confirmed). A fresh token per attempt, since the prompt can outlast
       // the token's 60s TTL. App deletes never raise it.
       const completed = await withRatingChangeConfirm(async (confirmRatingChange) => {
-        const token = await issueToken(`${base}/confirm-delete`);
+        const token = await issueToken(`${base}/confirm-delete`, {
+          deleteMedia: checkedDeleteMedia,
+        });
         await consumeToken(base, token, {
           confirmRatingChange,
           deleteMedia: checkedDeleteMedia,

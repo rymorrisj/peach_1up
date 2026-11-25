@@ -37,7 +37,14 @@ from backend.models.media import (
 from backend.models.pagination import Page
 from backend.models.user import UserItem
 from backend.service.media.content_rating import checked_media_rating_change
-from backend.service.media.delete import MediaDeletePreview, delete_media_entity, delete_preview, should_delete_media
+from backend.service.media.delete import (
+    MediaDeletePreview,
+    delete_media_entity,
+    delete_preview,
+    log_delete,
+    scope_ids,
+    should_delete_media,
+)
 from backend.service.media.rating_change_guard import item_move_effects, require_rating_change_confirmation
 from backend.service.utils.media_extensions import INLINE_IMAGE_TYPES, check_media_extension
 from backend.service.utils.path_utils import media_root, normalise_path
@@ -224,12 +231,15 @@ def update_media_item(
     return item_to_read(item, db, viewer=active_user)
 
 
-def _check_delete_token(token: Optional[str], resource: str, resource_id: int) -> None:
+def _check_delete_token(
+    token: Optional[str], resource: str, resource_id: int, user: UserItem, delete_media: Optional[bool], ids: list[int]
+) -> None:
     """Every media delete needs a confirmation token from its confirm-delete
-    endpoint, the two-step rule for destructive operations (SECURITY.md).
+    endpoint, the two-step rule for destructive operations (SECURITY.md). The
+    token is bound to the user, the delete_media choice and the item ids.
 
     Raises:
-        HTTPException: 400 on a missing or invalid token.
+        HTTPException: 400 on a missing, invalid or mismatched token.
     """
     from backend.service.utils import confirmation_tokens
 
@@ -238,35 +248,31 @@ def _check_delete_token(token: Optional[str], resource: str, resource_id: int) -
             status_code=400,
             detail="Deleting media needs a confirmation token from the confirm-delete endpoint.",
         )
-    if not confirmation_tokens.consume(token, resource, resource_id):
-        raise HTTPException(status_code=400, detail="Invalid or expired confirmation token.")
+    bind = confirmation_tokens.delete_binding(user.id, delete_media, ids)
+    if not confirmation_tokens.consume(token, resource, resource_id, bind=bind):
+        raise HTTPException(status_code=400, detail=confirmation_tokens.REJECTED_DETAIL)
 
 
-def _log_media_delete(user: UserItem, resource: str, resource_id: int, removed: list[str]) -> None:
-    logger.info(
-        "Destructive operation: user %s deleted %s %s, %d file(s) removed from disk",
-        user.id,
-        resource,
-        resource_id,
-        len(removed),
-    )
-
-
-def _confirm_delete_response(resource: str, resource_id: int) -> dict:
+def _confirm_delete_response(
+    resource: str, resource_id: int, user: UserItem, delete_media: Optional[bool], ids: list[int]
+) -> dict:
     from backend.service.utils import confirmation_tokens
 
-    token = confirmation_tokens.issue(resource, resource_id)
+    bind = confirmation_tokens.delete_binding(user.id, delete_media, ids)
+    token = confirmation_tokens.issue(resource, resource_id, bind=bind)
     return {"confirmation_token": token, "expires_in_seconds": confirmation_tokens.TOKEN_TTL}
 
 
 @router.post("/media-item/{item_id}/confirm-delete")
 def confirm_delete_media_item(
     item_id: int,
+    delete_media: Optional[bool] = Query(None),
     db: Session = Depends(get_db),
     active_user: UserItem = require_permission("can_manage_media"),
 ):
+    """*delete_media* must repeat the DELETE's value: the token is bound to it."""
     get_filtered_media_item(item_id, active_user, db)
-    return _confirm_delete_response("media_item", item_id)
+    return _confirm_delete_response("media_item", item_id, active_user, delete_media, [item_id])
 
 
 @router.get("/media-item/{item_id}/delete-preview", response_model=MediaDeletePreview)
@@ -275,7 +281,7 @@ def preview_delete_media_item(
     db: Session = Depends(get_db),
     active_user: UserItem = require_permission("can_manage_media"),
 ):
-    return delete_preview(db, item=get_filtered_media_item(item_id, active_user, db))
+    return delete_preview(db, viewer=active_user, item=get_filtered_media_item(item_id, active_user, db))
 
 
 @router.delete("/media-item/{item_id}", status_code=204)
@@ -292,9 +298,9 @@ def delete_media_item(
     # Same 404 as a missing item, so a hidden item is neither deletable nor
     # confirmed to exist.
     item = get_filtered_media_item(item_id, active_user, db)
-    _check_delete_token(confirmation_token, "media_item", item_id)
+    _check_delete_token(confirmation_token, "media_item", item_id, active_user, delete_media, [item.id])
     removed = delete_media_entity(db, item=item, delete_files=should_delete_media(delete_media))
-    _log_media_delete(active_user, "media_item", item_id, removed)
+    log_delete(active_user, "media_item", item_id, removed)
 
 
 # ---------------------------------------------------------------------------
@@ -463,11 +469,13 @@ def apply_cover_art_to_linked_games(
 @router.post("/media-item-bundle/{collection_id}/confirm-delete")
 def confirm_delete_media_item_bundle(
     collection_id: int,
+    delete_media: Optional[bool] = Query(None),
     db: Session = Depends(get_db),
     active_user: UserItem = require_permission("can_manage_media"),
 ):
-    get_filtered_media_item_bundle(collection_id, active_user, db)
-    return _confirm_delete_response("media_item_bundle", collection_id)
+    bundle = get_filtered_media_item_bundle(collection_id, active_user, db)
+    ids = scope_ids(None, bundle)
+    return _confirm_delete_response("media_item_bundle", collection_id, active_user, delete_media, ids)
 
 
 @router.get("/media-item-bundle/{collection_id}/delete-preview", response_model=MediaDeletePreview)
@@ -476,7 +484,8 @@ def preview_delete_media_item_bundle(
     db: Session = Depends(get_db),
     active_user: UserItem = require_permission("can_manage_media"),
 ):
-    return delete_preview(db, bundle=get_filtered_media_item_bundle(collection_id, active_user, db))
+    bundle = get_filtered_media_item_bundle(collection_id, active_user, db)
+    return delete_preview(db, viewer=active_user, bundle=bundle)
 
 
 @router.delete("/media-item-bundle/{collection_id}", status_code=204)
@@ -490,9 +499,10 @@ def delete_media_item_bundle(
     """Same delete_media and confirmation_token rules as delete_media_item.
     Also drops every item's MediaLink rows, not just the bundle's."""
     collection = get_filtered_media_item_bundle(collection_id, active_user, db)
-    _check_delete_token(confirmation_token, "media_item_bundle", collection_id)
+    ids = scope_ids(None, collection)
+    _check_delete_token(confirmation_token, "media_item_bundle", collection_id, active_user, delete_media, ids)
     removed = delete_media_entity(db, bundle=collection, delete_files=should_delete_media(delete_media))
-    _log_media_delete(active_user, "media_item_bundle", collection_id, removed)
+    log_delete(active_user, "media_item_bundle", collection_id, removed)
 
 
 # ---------------------------------------------------------------------------

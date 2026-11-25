@@ -345,7 +345,7 @@ def launch(spec: "LaunchSpec") -> tuple:
             )
         target_dir = spec.media_path.parent.resolve()
         library_root = (get_base_path() / "library").resolve()
-        if not (target_dir == library_root or target_dir.is_relative_to(library_root)):
+        if not target_dir.is_relative_to(library_root):
             raise ValueError(
                 f"dgVoodoo2 target directory '{target_dir}' resolves outside the library tree. "
                 "DLLs can only be copied to a directory within the configured library."

@@ -38,6 +38,7 @@ from backend.models.user import UserItem
 from backend.service.games import cover_from_media
 from backend.service.games import items as lib_svc
 from backend.service.games import path_import
+from backend.service.media.delete import log_delete
 from backend.service.media.rating_change_guard import (
     game_removal_effects,
     require_rating_change_confirmation,
@@ -711,13 +712,17 @@ def get_xiso_conversion_status(
 @router.post("/game-item-bundle/{collection_id}/confirm-delete")
 def issue_delete_token(
     collection_id: int,
+    delete_media: bool | None = Query(None),
     db: Session = Depends(get_db),
     active_user: UserItem = require_permission("can_manage_game"),
 ):
+    """The token is bound to the caller, *delete_media* (repeat it on the
+    DELETE) and the bundle's current items."""
     # Same 404 as a missing bundle, so a hidden bundle is neither deletable
     # nor confirmed to exist.
-    get_filtered_game_item_bundle(collection_id, active_user, db)
-    token = confirmation_tokens.issue("game", collection_id)
+    bundle = get_filtered_game_item_bundle(collection_id, active_user, db)
+    bind = confirmation_tokens.delete_binding(active_user.id, delete_media, [leaf.id for leaf in bundle.items])
+    token = confirmation_tokens.issue("game", collection_id, bind=bind)
     return {"confirmation_token": token, "expires_in_seconds": TOKEN_TTL}
 
 
@@ -743,7 +748,10 @@ def delete_game_item_bundle(
         confirm_rating_change=confirm_rating_change,
         action="game delete",
     )
-    lib_svc.delete_library_collection(collection_id, confirmation_token, db, delete_media=delete_media)
+    removed = lib_svc.delete_library_collection(
+        collection_id, confirmation_token, db, user_id=active_user.id, delete_media=delete_media
+    )
+    log_delete(active_user, "game_item_bundle", collection_id, removed)
 
 
 @router.patch("/game-item-bundle/{collection_id}/items/reorder", response_model=GameItemBundleRead)

@@ -1,4 +1,3 @@
-import shutil
 from pathlib import Path
 
 from fastapi import HTTPException
@@ -15,9 +14,12 @@ from backend.models.app import (
 )
 from backend.models.environment import EnvironmentItem
 from backend.service.games.items import validate_leaf_paths
+from backend.service.media.delete import should_delete_media
+from backend.service.media.file_cleanup import leaf_media_targets, remove_leaf_media
+from backend.service.utils.confirmation_tokens import REJECTED_DETAIL, delete_binding
 from backend.service.utils.confirmation_tokens import consume as _consume
 from backend.service.utils.file_types import file_type_from_path
-from backend.service.utils.path_utils import allowed_browse_roots, is_within_roots, normalise_path
+from backend.service.utils.path_utils import allowed_browse_roots, is_within_roots, library_domain_root, normalise_path
 from backend.service.utils.slug_generator import unique_slug
 
 # Apps have no dedicated APPS_PATH setting (see dev_docs), they share the
@@ -157,100 +159,35 @@ def update_app_leaf(collection_id: int, leaf_id: int, body: AppItemUpdate, db: S
     return leaf
 
 
-def _should_delete_media(collection: AppItemBundle) -> bool:
-    if collection.delete_media_override is not None:
-        return collection.delete_media_override
-    from backend.core.settings import get_settings
-
-    return bool(get_settings().get("delete_media_on_removal", False))
-
-
-def _delete_leaf_media_folders(collection: AppItemBundle) -> None:
-    """Delete each leaf's on-disk media. Same containment and ownership rules
-    as backend/service/library/items.py's _delete_leaf_media_folders: only
-    rmtree a folder_path the app itself owns (folder_owned=True); otherwise
-    unlink just the tracked file. Apps have no dedicated APPS_PATH, so
-    SOFTWARE_PATH is reused as the containment root here too."""
-    from backend.core.logger import get_logger
-    from backend.core.settings import get_settings
-
-    log = get_logger(__name__)
-    svc = get_settings()
-    media_root_str = svc.get("SOFTWARE_PATH", "") or ""
-    if not media_root_str:
-        log.error(
-            "Media deletion is enabled for app collection %s but SOFTWARE_PATH is unset; "
-            "refusing to delete media folders.",
-            collection.id,
-        )
-        return
-    media_root = Path(media_root_str).resolve()
-
-    def _under_root(path: Path) -> bool:
-        return path == media_root or path.is_relative_to(media_root)
-
-    seen_folders: set[str] = set()
-    seen_files: set[str] = set()
-    for leaf in collection.items:
-        if leaf.folder_owned and leaf.folder_path:
-            if leaf.folder_path in seen_folders:
-                continue
-            seen_folders.add(leaf.folder_path)
-            folder = Path(leaf.folder_path).resolve()
-            if not _under_root(folder):
-                log.error(
-                    "Refusing to delete media folder '%s' for app item %s: "
-                    "it does not resolve under SOFTWARE_PATH ('%s').",
-                    folder,
-                    leaf.id,
-                    media_root,
-                )
-                continue
-            try:
-                if folder.exists():
-                    shutil.rmtree(folder)
-                    log.info("Deleted media folder: %s", folder)
-            except OSError as exc:
-                log.warning("Could not delete media folder %s: %s", folder, exc)
-        elif leaf.file_path:
-            if leaf.file_path in seen_files:
-                continue
-            seen_files.add(leaf.file_path)
-            file_path = Path(leaf.file_path).resolve()
-            if not _under_root(file_path):
-                log.error(
-                    "Refusing to delete media file '%s' for app item %s: "
-                    "it does not resolve under SOFTWARE_PATH ('%s').",
-                    file_path,
-                    leaf.id,
-                    media_root,
-                )
-                continue
-            try:
-                if file_path.is_file():
-                    file_path.unlink()
-                    log.info("Deleted media file: %s", file_path)
-            except OSError as exc:
-                log.warning("Could not delete media file %s: %s", file_path, exc)
-
-
 def delete_app_item_bundle(
     collection_id: int,
     token: str,
     db: Session,
     *,
+    user_id: int,
     delete_media: bool | None = None,
-) -> None:
-    """Delete one app collection after consuming its confirmation token.
+) -> list[str]:
+    """Delete one app collection after consuming its confirmation token, which
+    must have been issued to *user_id* for the same *delete_media* value and
+    the same leaves. Returns the media paths removed from disk.
 
     *delete_media* overrides the delete-media decision for this call only
-    (None falls back to _should_delete_media), and is never persisted.
+    (None falls back to the collection's override, then the global setting),
+    and is never persisted. Media is removed only after the commit, and only
+    inside the apps library root (apps may be registered from any allowed
+    drive, but a delete never reaches outside library/software/apps/).
     """
-    if not _consume(token, "app_item_bundle", collection_id):
-        raise HTTPException(status_code=400, detail="Invalid or expired confirmation token.")
     collection = db.get(AppItemBundle, collection_id)
     if not collection:
         raise HTTPException(status_code=404, detail="App collection not found.")
+    bind = delete_binding(user_id, delete_media, [leaf.id for leaf in collection.items])
+    if not _consume(token, "app_item_bundle", collection_id, bind=bind):
+        raise HTTPException(status_code=400, detail=REJECTED_DETAIL)
+
+    # Read before the commit: the leaves are gone after it.
+    delete_files = should_delete_media(delete_media if delete_media is not None else collection.delete_media_override)
+    targets = leaf_media_targets(collection.items) if delete_files else []
+    media_root = library_domain_root("apps") if targets else None
 
     # Remove the collection-owned drive row and its on-disk FAT16 image before
     # deleting the collection, so the image file is never orphaned (the FK
@@ -260,9 +197,6 @@ def delete_app_item_bundle(
     from backend.service.utils.drive_utils import delete_drive_for_collection
 
     delete_drive_for_collection(collection, db)
-
-    if delete_media if delete_media is not None else _should_delete_media(collection):
-        _delete_leaf_media_folders(collection)
 
     # MediaLink carries no DB-level FK to app_item_bundles (a polymorphic
     # entity_id cannot FK to multiple target tables), so there is no
@@ -274,3 +208,4 @@ def delete_app_item_bundle(
 
     db.delete(collection)  # ON DELETE CASCADE removes the leaf rows
     db.commit()
+    return remove_leaf_media(targets, media_root, db) if targets else []

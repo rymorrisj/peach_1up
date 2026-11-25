@@ -74,7 +74,7 @@ class GameItem(SQLModel, table=True):
     # directory the ingest pipeline does not own (e.g. the parent of a loose
     # file ingested with no SOFTWARE_PATH configured) and must never be rmtree'd;
     # None covers rows written before this column existed, treated the same as
-    # False. See _delete_leaf_media_folders.
+    # False. See file_cleanup.remove_leaf_media.
     folder_owned: Optional[bool] = None
     # Legacy: stamped when a per-disc cover was fetched for this leaf. That
     # flow is gone (the game cover now comes from Accept All, see

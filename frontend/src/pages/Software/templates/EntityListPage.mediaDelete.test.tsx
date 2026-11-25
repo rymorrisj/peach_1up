@@ -79,7 +79,7 @@ function mockApi(options: {
         ? Promise.reject(new Error('preview failed'))
         : Promise.resolve(PREVIEW);
     }
-    if (method === 'POST' && u.endsWith('/confirm-delete')) {
+    if (method === 'POST' && u.split('?')[0].endsWith('/confirm-delete')) {
       return Promise.resolve({ confirmation_token: 'tok' });
     }
     if (method === 'DELETE') return Promise.resolve(undefined);
@@ -148,8 +148,8 @@ describe('Media delete dialog', () => {
     await user.click(screen.getByRole('button', { name: 'Confirm' }));
 
     await waitFor(() => {
-      const issued = calls.find((c) => c.method === 'POST' && c.url.endsWith('/confirm-delete'));
-      expect(issued?.url).toBe('/api/v1/media-item-bundle/7/confirm-delete');
+      const issued = calls.find((c) => c.method === 'POST' && c.url.includes('/confirm-delete'));
+      expect(issued?.url).toBe('/api/v1/media-item-bundle/7/confirm-delete?delete_media=true');
       const del = calls.find((c) => c.method === 'DELETE');
       expect(del?.url).toBe('/api/v1/media-item-bundle/7?confirmation_token=tok&delete_media=true');
     });
@@ -167,6 +167,8 @@ describe('Media delete dialog', () => {
     await user.click(screen.getByRole('button', { name: 'Confirm' }));
 
     await waitFor(() => {
+      const issued = calls.find((c) => c.method === 'POST' && c.url.includes('/confirm-delete'));
+      expect(issued?.url).toBe('/api/v1/media-item-bundle/7/confirm-delete?delete_media=false');
       const del = calls.find((c) => c.method === 'DELETE');
       expect(del?.url).toBe(
         '/api/v1/media-item-bundle/7?confirmation_token=tok&delete_media=false',
@@ -183,7 +185,7 @@ describe('Media delete dialog', () => {
     await user.click(screen.getByRole('button', { name: 'Cancel' }));
 
     await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(calls.some((c) => c.method === 'DELETE' || c.url.endsWith('/confirm-delete'))).toBe(
+    expect(calls.some((c) => c.method === 'DELETE' || c.url.includes('/confirm-delete'))).toBe(
       false,
     );
   });
@@ -201,7 +203,7 @@ describe('Media delete dialog', () => {
     );
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(screen.queryByText(/will be deleted from disk/)).not.toBeInTheDocument();
-    expect(calls.some((c) => c.method === 'DELETE' || c.url.endsWith('/confirm-delete'))).toBe(
+    expect(calls.some((c) => c.method === 'DELETE' || c.url.includes('/confirm-delete'))).toBe(
       false,
     );
   });

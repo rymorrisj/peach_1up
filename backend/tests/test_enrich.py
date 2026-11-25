@@ -413,10 +413,18 @@ def _leaf(db, folder, *, disc_number=1, bundle=None, cover_art_path=None):
     return leaf
 
 
+def _delete_token(db, bundle_id):
+    """A delete token bound the way the confirm-delete route binds it."""
+    from backend.models.game import GameItem
+    from backend.service.utils import confirmation_tokens
+
+    ids = [i for (i,) in db.query(GameItem.id).filter(GameItem.game_item_bundle_id == bundle_id)]
+    return confirmation_tokens.issue("game", bundle_id, bind=confirmation_tokens.delete_binding(1, False, ids))
+
+
 class TestGameDeleteRemovesAppOwnedDiscCovers:
     def test_only_the_app_owned_disc_cover_is_removed(self, mem_session, media_lib):
         from backend.service.games.items import delete_library_collection
-        from backend.service.utils import confirmation_tokens
 
         folder = media_lib.lib / "games" / "set"
         folder.mkdir(parents=True)
@@ -426,14 +434,13 @@ class TestGameDeleteRemovesAppOwnedDiscCovers:
         mem_session.commit()
         bundle_id = leaf.game_item_bundle_id
 
-        token = confirmation_tokens.issue("game", bundle_id)
-        delete_library_collection(bundle_id, token, mem_session, delete_media=False)
+        token = _delete_token(mem_session, bundle_id)
+        delete_library_collection(bundle_id, token, mem_session, user_id=1, delete_media=False)
 
         assert not app_cover.exists()
 
     def test_a_cover_another_row_still_uses_is_kept(self, mem_session, media_lib):
         from backend.service.games.items import delete_library_collection
-        from backend.service.utils import confirmation_tokens
 
         leaf = _leaf(mem_session, media_lib.lib / "games" / "a")
         app_cover = media_lib.old_cover(leaf.id)
@@ -441,14 +448,13 @@ class TestGameDeleteRemovesAppOwnedDiscCovers:
         mem_session.commit()
         _leaf(mem_session, media_lib.lib / "games" / "b", disc_number=2, cover_art_path=str(app_cover.resolve()))
 
-        token = confirmation_tokens.issue("game", leaf.game_item_bundle_id)
-        delete_library_collection(leaf.game_item_bundle_id, token, mem_session, delete_media=False)
+        token = _delete_token(mem_session, leaf.game_item_bundle_id)
+        delete_library_collection(leaf.game_item_bundle_id, token, mem_session, user_id=1, delete_media=False)
 
         assert app_cover.exists()
 
     def test_stale_covers_from_a_format_change_are_swept(self, mem_session, media_lib):
         from backend.service.games.items import delete_library_collection
-        from backend.service.utils import confirmation_tokens
 
         leaf = _leaf(mem_session, media_lib.lib / "games" / "c")
         current = media_lib.old_cover(leaf.id)
@@ -457,8 +463,8 @@ class TestGameDeleteRemovesAppOwnedDiscCovers:
         stale = media_lib.old_cover(leaf.id, ".gif")
         unrelated = media_lib.old_cover(leaf.id + 1000)
 
-        token = confirmation_tokens.issue("game", leaf.game_item_bundle_id)
-        delete_library_collection(leaf.game_item_bundle_id, token, mem_session, delete_media=False)
+        token = _delete_token(mem_session, leaf.game_item_bundle_id)
+        delete_library_collection(leaf.game_item_bundle_id, token, mem_session, user_id=1, delete_media=False)
 
         assert not stale.exists()
         assert not current.exists()
@@ -466,7 +472,6 @@ class TestGameDeleteRemovesAppOwnedDiscCovers:
 
     def test_a_users_own_cover_is_never_removed(self, mem_session, media_lib):
         from backend.service.games.items import delete_library_collection
-        from backend.service.utils import confirmation_tokens
 
         folder = media_lib.lib / "games" / "loose"
         folder.mkdir(parents=True)
@@ -474,7 +479,7 @@ class TestGameDeleteRemovesAppOwnedDiscCovers:
         user_cover.write_bytes(b"user art")
         leaf = _leaf(mem_session, folder, cover_art_path=str(user_cover))
 
-        token = confirmation_tokens.issue("game", leaf.game_item_bundle_id)
-        delete_library_collection(leaf.game_item_bundle_id, token, mem_session, delete_media=False)
+        token = _delete_token(mem_session, leaf.game_item_bundle_id)
+        delete_library_collection(leaf.game_item_bundle_id, token, mem_session, user_id=1, delete_media=False)
 
         assert user_cover.read_bytes() == b"user art"

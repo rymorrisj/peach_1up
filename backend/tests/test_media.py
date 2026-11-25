@@ -884,8 +884,10 @@ def _game_with_disc(db, slug, cover_path):
     return game, disc
 
 
-def _token(c, path):
-    resp = c.post(f"{path}/confirm-delete")
+def _token(c, path, delete_media=None):
+    """The token is bound to the delete_media value, so it must match the DELETE's."""
+    params = {} if delete_media is None else {"delete_media": str(delete_media).lower()}
+    resp = c.post(f"{path}/confirm-delete", params=params)
     assert resp.status_code == 200, resp.text
     return resp.json()["confirmation_token"]
 
@@ -901,7 +903,7 @@ class TestMediaDeleteFiles:
         _, disc = _game_with_disc(db, "doom-game", shot)
 
         path = f"/api/v1/media-item-bundle/{bundle.id}"
-        resp = c.delete(f"{path}?confirmation_token={_token(c, path)}&delete_media=true")
+        resp = c.delete(f"{path}?confirmation_token={_token(c, path, True)}&delete_media=true")
 
         assert resp.status_code == 204, resp.text
         assert not shot.exists()
@@ -919,7 +921,7 @@ class TestMediaDeleteFiles:
         _, disc = _game_with_disc(db, "kept-game", shared)
 
         path = f"/api/v1/media-item-bundle/{bundle.id}"
-        assert c.delete(f"{path}?confirmation_token={_token(c, path)}&delete_media=true").status_code == 204
+        assert c.delete(f"{path}?confirmation_token={_token(c, path, True)}&delete_media=true").status_code == 204
 
         assert shared.exists()
         db.expire_all()
@@ -930,7 +932,7 @@ class TestMediaDeleteFiles:
         bundle = _media_bundle(db, "Outside", [outside])
 
         path = f"/api/v1/media-item-bundle/{bundle.id}"
-        assert c.delete(f"{path}?confirmation_token={_token(c, path)}&delete_media=true").status_code == 204
+        assert c.delete(f"{path}?confirmation_token={_token(c, path, True)}&delete_media=true").status_code == 204
 
         assert outside.exists()
 
@@ -940,7 +942,7 @@ class TestMediaDeleteFiles:
         bundle = _media_bundle(db, "Pointing at a disc cover", [disc_cover])
 
         path = f"/api/v1/media-item-bundle/{bundle.id}"
-        assert c.delete(f"{path}?confirmation_token={_token(c, path)}&delete_media=true").status_code == 204
+        assert c.delete(f"{path}?confirmation_token={_token(c, path, True)}&delete_media=true").status_code == 204
 
         assert disc_cover.exists()
 
@@ -1005,6 +1007,43 @@ class TestMediaDeleteFiles:
         assert resp.status_code == 400
         assert (media_root / "two" / "x.jpg").exists()
 
+    def test_token_is_bound_to_the_delete_media_choice(self, media_env):
+        from backend.models.media import MediaItemBundle
+
+        c, db, media_root, _, _ = media_env
+        shot = _file(media_root / "bound" / "shot.jpg")
+        bundle = _media_bundle(db, "Bound", [shot])
+        path = f"/api/v1/media-item-bundle/{bundle.id}"
+
+        token = _token(c, path, False)
+        resp = c.delete(f"{path}?confirmation_token={token}&delete_media=true")
+
+        assert resp.status_code == 400
+        assert "Preview and confirm" in resp.json()["detail"]
+        assert shot.exists()
+        db.expire_all()
+        assert db.get(MediaItemBundle, bundle.id) is not None
+
+    def test_token_is_bound_to_the_items_it_was_issued_for(self, media_env):
+        from backend.models.media import MediaItem, MediaItemBundle
+
+        c, db, media_root, _, _ = media_env
+        first = _file(media_root / "set" / "a.jpg")
+        late = _file(media_root / "set" / "late.jpg")
+        bundle = _media_bundle(db, "Set", [first])
+        path = f"/api/v1/media-item-bundle/{bundle.id}"
+
+        token = _token(c, path, True)
+        db.add(MediaItem(title="Late", media_kind="image", file_path=str(late), media_item_bundle_id=bundle.id))
+        db.commit()
+        resp = c.delete(f"{path}?confirmation_token={token}&delete_media=true")
+
+        assert resp.status_code == 400
+        assert first.exists()
+        assert late.exists()
+        db.expire_all()
+        assert db.get(MediaItemBundle, bundle.id) is not None
+
     def test_global_setting_applies_when_delete_media_is_omitted(self, media_env, monkeypatch):
         import backend.core.settings as core_settings
 
@@ -1033,7 +1072,7 @@ class TestMediaDeleteFiles:
         item_id = next(i.id for i in bundle.items if i.file_path == str(first))
 
         path = f"/api/v1/media-item/{item_id}"
-        assert c.delete(f"{path}?confirmation_token={_token(c, path)}&delete_media=true").status_code == 204
+        assert c.delete(f"{path}?confirmation_token={_token(c, path, True)}&delete_media=true").status_code == 204
 
         assert not first.exists()
         assert second.exists()

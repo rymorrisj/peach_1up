@@ -22,6 +22,9 @@ from backend.models.game import (
     GameItemUpdate,
     derive_item_type,
 )
+from backend.service.media.delete import should_delete_media
+from backend.service.media.file_cleanup import leaf_media_targets, remove_leaf_media
+from backend.service.utils.confirmation_tokens import REJECTED_DETAIL, delete_binding
 from backend.service.utils.confirmation_tokens import consume as _consume
 from backend.service.utils.file_types import is_drive_image, file_type_from_path, resolve_media_file_from_directory
 from backend.service.utils.path_utils import normalise_path, resolve_under
@@ -395,7 +398,7 @@ def _guard_directory_source(folder: Path, db: Session, games_root_str: str) -> N
         from backend.service.utils.path_utils import library_domain_root
 
         media_root = library_domain_root("games")
-        if not (folder == media_root or folder.is_relative_to(media_root)):
+        if not folder.is_relative_to(media_root):
             raise HTTPException(
                 status_code=400,
                 detail="Folder is outside the games library (library/software/games/).",
@@ -743,7 +746,7 @@ def _stage_file_source(
         # to create, so folder_path here is just the source file's parent —
         # a directory this ingest did not create and may share with
         # unrelated files or other library items. folder_owned=False is
-        # load-bearing: it tells _delete_leaf_media_folders to never rmtree
+        # load-bearing: it tells remove_leaf_media to never rmtree
         # this path, only ever unlink the tracked file itself.
         row["folder_path"] = str(media_src.parent)
         row["folder_owned"] = False
@@ -1430,133 +1433,44 @@ def create_library_collection(body: GameItemBundleCreate, db: Session) -> tuple[
         return e.collection, True
 
 
-def _delete_leaf_media_folders(collection: GameItemBundle) -> None:
-    """Delete each leaf's on-disk media, used only when _should_delete_media()
-    resolves true (per-collection override, else the global
-    delete_media_on_removal setting).
-
-    Only rmtree's folder_path when leaf.folder_owned is True, meaning the
-    ingest pipeline created or renamed that directory exclusively for this
-    item (or, for a multi-disc set, this collection). folder_owned False or
-    None (rows written before this column existed) means folder_path is a
-    pre-existing directory the ingest pipeline does not own, most notably the
-    parent directory of a loose file ingested with no SOFTWARE_PATH configured,
-    which may be shared with unrelated files or other library items entirely
-    outside this app's control. For those leaves only the tracked file_path
-    file itself is unlinked; the directory is left alone. This is deliberately
-    asymmetric with the owned case (which may leave cover art / companion
-    files behind for legacy folder_owned=None rows), over-deleting a shared
-    directory is worse than under-deleting an unowned one.
-
-    Every resolved path is required to fall under the game library root
-    (library/software/games/) before removal; a path that fails this check is
-    refused and logged loudly rather than silently skipped, since silently
-    continuing past a failed containment check on a delete path is worse than
-    doing nothing.
-    """
-    from backend.core.logger import get_logger
-    from backend.core.settings import get_settings
-    from backend.service.utils.path_utils import library_domain_root
-
-    log = get_logger(__name__)
-    svc = get_settings()
-    media_root_str = svc.get("SOFTWARE_PATH", "") or ""
-    if not media_root_str:
-        log.error(
-            "Media deletion is enabled for collection %s but SOFTWARE_PATH is unset; refusing to delete media folders.",
-            collection.id,
-        )
-        return
-    media_root = library_domain_root("games")
-
-    def _under_root(path: Path) -> bool:
-        return path == media_root or path.is_relative_to(media_root)
-
-    seen_folders: set[str] = set()
-    seen_files: set[str] = set()
-    for leaf in collection.items:
-        if leaf.folder_owned and leaf.folder_path:
-            if leaf.folder_path in seen_folders:
-                continue
-            seen_folders.add(leaf.folder_path)
-
-            folder = Path(leaf.folder_path).resolve()
-            if not _under_root(folder):
-                log.error(
-                    "Refusing to delete media folder '%s' for library item %s: "
-                    "it does not resolve under the game library root ('%s').",
-                    folder,
-                    leaf.id,
-                    media_root,
-                )
-                continue
-            try:
-                if folder.exists():
-                    shutil.rmtree(folder)
-                    log.info("Deleted media folder: %s", folder)
-            except OSError as exc:
-                log.warning("Could not delete media folder %s: %s", folder, exc)
-        elif leaf.file_path:
-            # folder_path is not exclusively owned (or ownership is unknown) —
-            # never rmtree it. Only remove the one tracked file.
-            if leaf.file_path in seen_files:
-                continue
-            seen_files.add(leaf.file_path)
-
-            file_path = Path(leaf.file_path).resolve()
-            if not _under_root(file_path):
-                log.error(
-                    "Refusing to delete media file '%s' for library item %s: "
-                    "it does not resolve under the game library root ('%s').",
-                    file_path,
-                    leaf.id,
-                    media_root,
-                )
-                continue
-            try:
-                if file_path.is_file():
-                    file_path.unlink()
-                    log.info("Deleted media file: %s", file_path)
-            except OSError as exc:
-                log.warning("Could not delete media file %s: %s", file_path, exc)
-
-
-def _should_delete_media(collection: GameItemBundle) -> bool:
-    """Resolve the effective delete-media decision for a collection: its own
-    override if set, else the global delete_media_on_removal setting."""
-    if collection.delete_media_override is not None:
-        return collection.delete_media_override
-    from backend.core.settings import get_settings
-
-    return bool(get_settings().get("delete_media_on_removal", False))
-
-
 def delete_library_collection(
     collection_id: int,
     token: str,
     db: Session,
     *,
+    user_id: int,
     delete_media: bool | None = None,
-) -> None:
-    """Delete one collection after consuming its confirmation token.
+) -> list[str]:
+    """Delete one collection after consuming its confirmation token, which
+    must have been issued to *user_id* for the same *delete_media* value and
+    the same leaves. Returns the media paths removed from disk.
 
     *delete_media* overrides the delete-media decision for this call only
-    (None falls back to _should_delete_media), and is never persisted.
+    (None falls back to the collection's override, then the global setting),
+    and is never persisted. Media is removed only after the commit, and only
+    an app-owned folder (folder_owned) or the tracked file, never a path
+    another row still uses (see file_cleanup.remove_leaf_media).
     """
-    if not _consume(token, "game", collection_id):
-        raise HTTPException(status_code=400, detail="Invalid or expired confirmation token.")
     collection = db.get(GameItemBundle, collection_id)
     if not collection:
         raise HTTPException(status_code=404, detail="Software collection not found.")
+    bind = delete_binding(user_id, delete_media, [leaf.id for leaf in collection.items])
+    if not _consume(token, "game", collection_id, bind=bind):
+        raise HTTPException(status_code=400, detail=REJECTED_DETAIL)
+
+    # Read before the commit: the leaves are gone after it.
+    delete_files = should_delete_media(delete_media if delete_media is not None else collection.delete_media_override)
+    from backend.service.utils.path_utils import library_domain_root
+
+    targets = leaf_media_targets(collection.items) if delete_files else []
+    media_root = library_domain_root("games") if targets else None
+
     # Remove the collection-owned drive row and its on-disk FAT16 image before
     # deleting the collection, so the image file is never orphaned (the FK cascade
     # only drops the DB row, not the file). No-op for collections without a drive.
     from backend.service.utils.drive_utils import delete_drive_for_collection
 
     delete_drive_for_collection(collection, db)
-
-    if delete_media if delete_media is not None else _should_delete_media(collection):
-        _delete_leaf_media_folders(collection)
 
     # MediaLink carries no DB-level FK to game_item_bundles (a polymorphic
     # entity_id cannot FK to multiple target tables), so there is no
@@ -1576,6 +1490,7 @@ def delete_library_collection(
     from backend.service.games.leaf_covers import remove_app_owned_leaf_covers
 
     remove_app_owned_leaf_covers(leaf_covers, db)
+    return remove_leaf_media(targets, media_root, db) if targets else []
 
 
 def _mark_leaves_platform_user_selected(collection: GameItemBundle) -> None:
@@ -1704,8 +1619,7 @@ _CONTAINMENT_FIELDS = {"executable_path"}
 def _in_games_library(resolved: Path) -> bool:
     from backend.service.utils.path_utils import library_domain_root
 
-    root = library_domain_root("games")
-    return resolved == root or resolved.is_relative_to(root)
+    return resolved.is_relative_to(library_domain_root("games"))
 
 
 def validate_leaf_paths(fields: dict, contained: Callable[[Path], bool]) -> None:

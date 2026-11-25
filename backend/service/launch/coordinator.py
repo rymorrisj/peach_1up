@@ -567,7 +567,7 @@ def _verify_media_path_containment(path_str: str, source_type: str) -> None:
     from backend.service.utils.path_utils import library_domain_root
 
     media_root = library_domain_root("games")
-    if not (resolved == media_root or resolved.is_relative_to(media_root)):
+    if not resolved.is_relative_to(media_root):
         raise HTTPException(
             status_code=422,
             detail=f"Launch target '{resolved}' is outside the games library (library/software/games/).",

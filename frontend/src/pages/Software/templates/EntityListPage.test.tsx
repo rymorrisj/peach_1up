@@ -80,7 +80,7 @@ function mockApi(entities: unknown[]): RecordedCall[] {
     // App's real backend requires a confirmation_token on delete (see
     // appConfig.tsx's deleteConfig comment), so removal is a two-step
     // issue-then-consume flow, not a plain DELETE.
-    if (method === 'POST' && u.endsWith('/confirm-delete')) {
+    if (method === 'POST' && u.split('?')[0].endsWith('/confirm-delete')) {
       return Promise.resolve({ confirmation_token: 'test-confirmation-token' });
     }
     if (method === 'DELETE' && u.startsWith('/api/v1/app-item-bundle/')) {
@@ -134,8 +134,8 @@ describe('EntityListPage', () => {
     await user.click(screen.getByRole('button', { name: 'Confirm' }));
 
     await waitFor(() => {
-      const issued = calls.find((c) => c.method === 'POST' && c.url.endsWith('/confirm-delete'));
-      expect(issued?.url).toBe('/api/v1/app-item-bundle/42/confirm-delete');
+      const issued = calls.find((c) => c.method === 'POST' && c.url.includes('/confirm-delete'));
+      expect(issued?.url).toBe('/api/v1/app-item-bundle/42/confirm-delete?delete_media=false');
       const del = calls.find((c) => c.method === 'DELETE');
       // The dialog's checkbox choice rides on the DELETE as delete_media
       // (never a PATCH of delete_media_override first).

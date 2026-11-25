@@ -18,6 +18,10 @@ separator cannot hide a reference. UNC and device paths are never resolved.
 Removal is unlink only. An emptied parent directory is removed with rmdir,
 never rmtree, and only when it sits inside MEDIA_PATH.
 
+remove_leaf_media is the one exception: it removes a game or app leaf's own
+folder (rmtree) or file strictly inside the domain root it is given, and
+refuses anything a remaining row still uses or that sits outside that root.
+
 Callers commit the DB change first and remove files afterwards, so a failed
 commit never loses a file that rows still point at.
 """
@@ -25,6 +29,7 @@ commit never loses a file that rows still point at.
 from __future__ import annotations
 
 import os
+import shutil
 from pathlib import Path
 from typing import TYPE_CHECKING, Iterable
 
@@ -70,17 +75,20 @@ def _keys_of(paths: Iterable[str | None]) -> set[str]:
     return keys
 
 
-def matching_row_ids(db: "Session", model, columns: tuple[str, ...], targets: set[str]) -> set[int]:
+def matching_row_ids(db: "Session", model, columns: tuple[str, ...], targets: set[str], visible=None) -> set[int]:
     """Ids of *model* rows where any of *columns* is a path matching one of
-    the *targets* keys."""
+    the *targets* keys, limited to rows passing the *visible* SQL criterion
+    when one is given."""
     if not targets:
         return set()
     cols = [getattr(model, name) for name in columns]
     rows = db.query(model.id, *cols).filter(or_(*[c.isnot(None) for c in cols]))
+    if visible is not None:
+        rows = rows.filter(visible)
     return {row[0] for row in rows if any(path_keys(value) & targets for value in row[1:])}
 
 
-def _owned_path(raw: str, root: Path) -> Path | None:
+def _owned_path(raw: str, root: Path, *, folder: bool = False) -> Path | None:
     from backend.service.utils.path_utils import APP_INTERNAL_MEDIA_DIRNAMES, is_untrusted_remote_path
 
     if is_untrusted_remote_path(raw):
@@ -96,12 +104,12 @@ def _owned_path(raw: str, root: Path) -> Path | None:
     internal = {os.path.normcase(name) for name in APP_INTERNAL_MEDIA_DIRNAMES}
     if key[len(prefix) :].split(os.sep, 1)[0] in internal:
         return None
-    return resolved if resolved.is_file() else None
+    return resolved if (resolved.is_dir() if folder else resolved.is_file()) else None
 
 
 def _referenced_keys(excluded_item_ids: set[int], db: "Session") -> set[str]:
-    """Keys of every file a MediaItem outside *excluded_item_ids*, or any
-    game or app leaf, uses (file_path or executable_path)."""
+    """Keys of every path a MediaItem outside *excluded_item_ids*, or any
+    game or app leaf, uses (file_path, executable_path or folder_path)."""
     from backend.models.app import AppItem
     from backend.models.game import GameItem
     from backend.models.media import MediaItem
@@ -111,9 +119,8 @@ def _referenced_keys(excluded_item_ids: set[int], db: "Session") -> set[str]:
         if item_id not in excluded_item_ids:
             keys |= path_keys(file_path)
     for model in (GameItem, AppItem):
-        for file_path, executable_path in db.query(model.file_path, model.executable_path):
-            keys |= path_keys(file_path)
-            keys |= path_keys(executable_path)
+        for row in db.query(model.file_path, model.executable_path, model.folder_path):
+            keys |= _keys_of(row)
     return keys
 
 
@@ -217,4 +224,48 @@ def remove_files(file_paths: Iterable[str], db: "Session") -> list[str]:
                 parent.rmdir()
             except OSError:
                 pass
+    return removed
+
+
+def leaf_media_targets(leaves: Iterable) -> list[tuple[str, bool]]:
+    """(path, is_folder) for each game or app leaf: its folder_path when the
+    app owns that folder, else just its file_path. Deduplicated. Read this
+    before the delete commit, since the leaves are gone after it."""
+    targets: dict[tuple[str, bool], None] = {}
+    for leaf in leaves:
+        if leaf.folder_owned and leaf.folder_path:
+            targets[(leaf.folder_path, True)] = None
+        elif leaf.file_path:
+            targets[(leaf.file_path, False)] = None
+    return list(targets)
+
+
+def remove_leaf_media(targets: Iterable[tuple[str, bool]], root: Path, db: "Session") -> list[str]:
+    """Remove each leaf_media_targets entry that sits strictly inside *root*
+    and is not used by any remaining row (a folder counts as used when a row
+    points at it or anything beneath it). Run after the delete commit. Never
+    raises and never deletes when a check fails; every skip is logged
+    server side only. Returns the paths actually removed."""
+    removed: list[str] = []
+    referenced: set[str] | None = None
+    for raw, is_folder in targets:
+        resolved = _owned_path(raw, root, folder=is_folder)
+        if resolved is None:
+            _log.error("Refused leaf media path: outside the domain root, missing or the wrong type: %s", raw)
+            continue
+        try:
+            if referenced is None:
+                referenced = _referenced_keys(set(), db)
+            key = lexical_key(str(resolved))
+            if any(ref == key or ref.startswith(key + os.sep) for ref in referenced):
+                _log.info("Kept leaf media still in use: %s", resolved)
+                continue
+            if is_folder:
+                shutil.rmtree(resolved)
+            else:
+                resolved.unlink()
+            removed.append(raw)
+            _log.info("Deleted leaf media: %s", resolved)
+        except Exception as exc:  # noqa: BLE001, never delete on a failed check
+            _log.warning("Could not delete leaf media %s: %s", resolved, exc)
     return removed

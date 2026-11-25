@@ -232,7 +232,7 @@ def allowed_browse_roots() -> list[Path]:
 
 
 def is_within_roots(resolved: Path, roots: list[Path]) -> bool:
-    return any(resolved == r or resolved.is_relative_to(r) for r in roots)
+    return any(resolved.is_relative_to(r) for r in roots)
 
 
 # Matches the on-disk folder names exactly so a domain key can be joined onto

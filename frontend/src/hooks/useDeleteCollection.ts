@@ -92,6 +92,7 @@ export function useDeleteCollection({
       const completed = await withRatingChangeConfirm(async (confirmRatingChange) => {
         const token = await issueDeleteToken(
           `/api/v1/game-item-bundle/${collectionId}/confirm-delete`,
+          { deleteMedia: checkedDeleteMedia },
         );
         await consumeDeleteToken(`/api/v1/game-item-bundle/${collectionId}`, token, {
           confirmRatingChange,

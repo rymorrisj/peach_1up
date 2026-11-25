@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Optional
 
 from pydantic import BaseModel
 
+from backend.core.logger import get_logger
 from backend.service.media.file_cleanup import (
     clear_cover_references,
     matching_row_ids,
@@ -25,6 +26,9 @@ if TYPE_CHECKING:
     from sqlalchemy.orm import Session
 
     from backend.models.media import MediaItem, MediaItemBundle
+    from backend.models.user import UserItem
+
+_log = get_logger(__name__)
 
 
 class MediaDeletePreview(BaseModel):
@@ -45,18 +49,38 @@ def should_delete_media(delete_media: Optional[bool]) -> bool:
     return bool(get_settings().get("delete_media_on_removal", False))
 
 
+def log_delete(user: "UserItem", resource: str, resource_id: int, removed: list[str]) -> None:
+    """Audit line for a destructive delete: who, what, and how many files."""
+    _log.info(
+        "Destructive operation: user %s deleted %s %s, %d file(s) removed from disk",
+        user.id,
+        resource,
+        resource_id,
+        len(removed),
+    )
+
+
 def _scope(item: Optional["MediaItem"], bundle: Optional["MediaItemBundle"]) -> list["MediaItem"]:
     return list(bundle.items) if bundle is not None else [item]
+
+
+def scope_ids(item: Optional["MediaItem"], bundle: Optional["MediaItemBundle"]) -> list[int]:
+    """Ids of the MediaItems a delete of *item* or *bundle* covers."""
+    return [i.id for i in _scope(item, bundle)]
 
 
 def delete_preview(
     db: "Session",
     *,
+    viewer: "UserItem",
     item: Optional["MediaItem"] = None,
     bundle: Optional["MediaItemBundle"] = None,
 ) -> MediaDeletePreview:
-    from backend.models.app import AppItem
-    from backend.models.game import GameItem
+    """Game and app cover counts only include rows *viewer* may see. The
+    delete itself still clears covers on every affected row."""
+    from backend.core.dependencies import get_filtered_app_items, get_filtered_game_item_bundles
+    from backend.models.app import AppItem, AppItemBundle
+    from backend.models.game import GameItem, GameItemBundle
     from backend.models.media import MediaItem, MediaItemBundle
 
     items = _scope(item, bundle)
@@ -66,8 +90,14 @@ def delete_preview(
     targets: set[str] = set()
     for raw in removable:
         targets |= path_keys(raw)
-    game_covers = len(matching_row_ids(db, GameItem, ("cover_art_path",), targets))
-    app_covers = len(matching_row_ids(db, AppItem, ("cover_art_path",), targets))
+    game_visible = GameItem.game_item_bundle_id.in_(
+        get_filtered_game_item_bundles(viewer, db).with_entities(GameItemBundle.id).scalar_subquery()
+    )
+    app_visible = AppItem.app_item_bundle_id.in_(
+        get_filtered_app_items(viewer, db).with_entities(AppItemBundle.id).scalar_subquery()
+    )
+    game_covers = len(matching_row_ids(db, GameItem, ("cover_art_path",), targets, game_visible))
+    app_covers = len(matching_row_ids(db, AppItem, ("cover_art_path",), targets, app_visible))
     bundle_ids = matching_row_ids(db, MediaItemBundle, ("cover_art_path",), targets)
     if bundle is not None:
         bundle_ids.discard(bundle.id)

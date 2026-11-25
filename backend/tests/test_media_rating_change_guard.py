@@ -60,7 +60,7 @@ def client(mem_db_session, tmp_path, monkeypatch, active_user_box):
     )
     # Game delete reads delete_media_on_removal from settings; never delete
     # files from these tests.
-    monkeypatch.setattr(game_items_svc, "_should_delete_media", lambda collection: False)
+    monkeypatch.setattr(game_items_svc, "should_delete_media", lambda choice: False)
 
     app = FastAPI()
     app.include_router(media.router)

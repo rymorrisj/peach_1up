@@ -25,17 +25,20 @@ def mem_db_session():
 
 
 @pytest.fixture
-def media_deletes(monkeypatch):
-    """Records which collections had their media deleted, and never touches
+def media_deletes(monkeypatch, tmp_path):
+    """Records which domains had their leaf media removed, and never touches
     disk. The global delete_media_on_removal fallback is pinned to False."""
     import backend.service.apps.items as app_svc
     import backend.service.games.items as game_svc
+    import backend.service.utils.path_utils as path_utils
 
-    deleted: list[tuple[str, int]] = []
-    monkeypatch.setattr(game_svc, "_delete_leaf_media_folders", lambda c: deleted.append(("game", c.id)))
-    monkeypatch.setattr(app_svc, "_delete_leaf_media_folders", lambda c: deleted.append(("app", c.id)))
-    monkeypatch.setattr(game_svc, "_should_delete_media", lambda c: bool(c.delete_media_override))
-    monkeypatch.setattr(app_svc, "_should_delete_media", lambda c: bool(c.delete_media_override))
+    deleted: list[str] = []
+    for name, svc in (("game", game_svc), ("app", app_svc)):
+        monkeypatch.setattr(svc, "leaf_media_targets", lambda leaves: [("x", True)])
+        monkeypatch.setattr(svc, "remove_leaf_media", lambda targets, root, db, _n=name: deleted.append(_n) or [])
+        monkeypatch.setattr(svc, "should_delete_media", lambda choice: bool(choice))
+    monkeypatch.setattr(path_utils, "library_domain_root", lambda domain: tmp_path)
+    monkeypatch.setattr(app_svc, "library_domain_root", lambda domain: tmp_path)  # imported by name
     return deleted
 
 
@@ -86,8 +89,10 @@ def _app(db, override=None):
     return app
 
 
-def _token(client, base):
-    return client.post(f"{base}/confirm-delete").json()["confirmation_token"]
+def _token(client, base, delete_media=None):
+    """The token is bound to the delete_media value, so it must match the DELETE's."""
+    params = {} if delete_media is None else {"delete_media": delete_media}
+    return client.post(f"{base}/confirm-delete", params=params).json()["confirmation_token"]
 
 
 class TestGameDelete:
@@ -108,7 +113,7 @@ class TestGameDelete:
         db.commit()
 
         base = f"/api/v1/game-item-bundle/{game.id}"
-        resp = client.delete(base, params={"confirmation_token": _token(client, base), "delete_media": "true"})
+        resp = client.delete(base, params={"confirmation_token": _token(client, base, "true"), "delete_media": "true"})
 
         assert resp.status_code == 409, resp.text
         assert resp.json()["detail"]["error_type"] == "rating_change_requires_confirmation"
@@ -120,15 +125,15 @@ class TestGameDelete:
         game = _game(mem_db_session, override=False)
         base = f"/api/v1/game-item-bundle/{game.id}"
 
-        resp = client.delete(base, params={"confirmation_token": _token(client, base), "delete_media": "true"})
+        resp = client.delete(base, params={"confirmation_token": _token(client, base, "true"), "delete_media": "true"})
         assert resp.status_code == 204, resp.text
-        assert media_deletes == [("game", game.id)]
+        assert media_deletes == ["game"]
 
     def test_param_false_overrides_a_true_override_for_this_delete(self, client, mem_db_session, media_deletes):
         game = _game(mem_db_session, override=True)
         base = f"/api/v1/game-item-bundle/{game.id}"
 
-        resp = client.delete(base, params={"confirmation_token": _token(client, base), "delete_media": "false"})
+        resp = client.delete(base, params={"confirmation_token": _token(client, base, "false"), "delete_media": "false"})
         assert resp.status_code == 204, resp.text
         assert media_deletes == []
 
@@ -137,7 +142,7 @@ class TestGameDelete:
         base = f"/api/v1/game-item-bundle/{game.id}"
 
         assert client.delete(base, params={"confirmation_token": _token(client, base)}).status_code == 204
-        assert media_deletes == [("game", game.id)]
+        assert media_deletes == ["game"]
 
 
 class TestAppDelete:
@@ -152,9 +157,9 @@ class TestAppDelete:
     def test_param_applies_to_this_delete_only(self, client, mem_db_session, media_deletes, param, override, expected):
         app = _app(mem_db_session, override=override)
         base = f"/api/v1/app-item-bundle/{app.id}"
-        params = {"confirmation_token": _token(client, base)}
+        params = {"confirmation_token": _token(client, base, param)}
         if param is not None:
             params["delete_media"] = param
 
         assert client.delete(base, params=params).status_code == 204
-        assert media_deletes == ([("app", app.id)] if expected else [])
+        assert media_deletes == (["app"] if expected else [])

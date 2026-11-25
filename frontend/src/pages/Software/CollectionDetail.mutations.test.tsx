@@ -432,7 +432,7 @@ describe('CollectionDetail (mutation path)', () => {
         },
         { match: '/api/v1/game-item-bundle/1', method: 'PATCH', respond: () => ({}) },
         {
-          match: '/api/v1/game-item-bundle/1/confirm-delete',
+          match: '/api/v1/game-item-bundle/1/confirm-delete?delete_media=false',
           method: 'POST',
           respond: () => ({ confirmation_token: 'tok-123' }),
         },
@@ -456,11 +456,13 @@ describe('CollectionDetail (mutation path)', () => {
       // Token issue then delete, in order. The checkbox choice rides on the
       // DELETE as delete_media, there is no PATCH of delete_media_override.
       const issueIdx = calls.findIndex(
-        (c) => c.url === '/api/v1/game-item-bundle/1/confirm-delete' && c.method === 'POST',
+        (c) =>
+          c.url === '/api/v1/game-item-bundle/1/confirm-delete?delete_media=false' &&
+          c.method === 'POST',
       );
       const deleteIdx = calls.findIndex(
         (c) =>
-          c.url.startsWith('/api/v1/game-item-bundle/1?confirmation_token=') &&
+          c.url === '/api/v1/game-item-bundle/1?confirmation_token=tok-123&delete_media=false' &&
           c.method === 'DELETE',
       );
       expect(issueIdx).toBeGreaterThanOrEqual(0);
@@ -478,7 +480,7 @@ describe('CollectionDetail (mutation path)', () => {
         },
         { match: '/api/v1/game-item-bundle/1', method: 'PATCH', respond: () => ({}) },
         {
-          match: '/api/v1/game-item-bundle/1/confirm-delete',
+          match: '/api/v1/game-item-bundle/1/confirm-delete?delete_media=false',
           method: 'POST',
           respond: () => Promise.reject(new ApiError(500, 'Could not start delete.')),
         },
@@ -507,7 +509,7 @@ describe('CollectionDetail (mutation path)', () => {
         },
         { match: '/api/v1/game-item-bundle/1', method: 'PATCH', respond: () => ({}) },
         {
-          match: '/api/v1/game-item-bundle/1/confirm-delete',
+          match: '/api/v1/game-item-bundle/1/confirm-delete?delete_media=false',
           method: 'POST',
           respond: () => ({ confirmation_token: 'tok-expired' }),
         },
@@ -534,13 +536,16 @@ describe('CollectionDetail (mutation path)', () => {
       // (delete), not a fallback that skipped straight there.
       expect(
         calls.some(
-          (c) => c.url === '/api/v1/game-item-bundle/1/confirm-delete' && c.method === 'POST',
+          (c) =>
+            c.url === '/api/v1/game-item-bundle/1/confirm-delete?delete_media=false' &&
+            c.method === 'POST',
         ),
       ).toBe(true);
       expect(
         calls.some(
           (c) =>
-            c.url.startsWith('/api/v1/game-item-bundle/1?confirmation_token=') &&
+            c.url ===
+              '/api/v1/game-item-bundle/1?confirmation_token=tok-expired&delete_media=false' &&
             c.method === 'DELETE',
         ),
       ).toBe(true);
@@ -556,7 +561,7 @@ describe('CollectionDetail (mutation path)', () => {
         },
         { match: '/api/v1/game-item-bundle/1', method: 'PATCH', respond: () => ({}) },
         {
-          match: '/api/v1/game-item-bundle/1/confirm-delete',
+          match: '/api/v1/game-item-bundle/1/confirm-delete?delete_media=true',
           method: 'POST',
           respond: () => ({ confirmation_token: 'tok-456' }),
         },
@@ -583,12 +588,12 @@ describe('CollectionDetail (mutation path)', () => {
         expect(screen.getByTestId('location-probe')).toHaveTextContent('/software');
       });
 
-      const del = calls.find(
-        (c) =>
-          c.url.startsWith('/api/v1/game-item-bundle/1?confirmation_token=') &&
-          c.method === 'DELETE',
+      const issued = calls.find((c) => c.method === 'POST' && c.url.includes('/confirm-delete'));
+      expect(issued?.url).toBe('/api/v1/game-item-bundle/1/confirm-delete?delete_media=true');
+      const del = calls.find((c) => c.method === 'DELETE');
+      expect(del?.url).toBe(
+        '/api/v1/game-item-bundle/1?confirmation_token=tok-456&delete_media=true',
       );
-      expect(del?.url).toContain('delete_media=true');
       expect(calls.some((c) => c.method === 'PATCH')).toBe(false);
     });
 
@@ -602,7 +607,7 @@ describe('CollectionDetail (mutation path)', () => {
         },
         { match: '/api/v1/game-item-bundle/1', method: 'PATCH', respond: () => ({}) },
         {
-          match: '/api/v1/game-item-bundle/1/confirm-delete',
+          match: '/api/v1/game-item-bundle/1/confirm-delete?delete_media=true',
           method: 'POST',
           respond: () => ({ confirmation_token: 'tok-789' }),
         },
@@ -659,7 +664,7 @@ describe('CollectionDetail (mutation path)', () => {
           respond: () => fullCollection(),
         },
         {
-          match: '/api/v1/game-item-bundle/1/confirm-delete',
+          match: '/api/v1/game-item-bundle/1/confirm-delete?delete_media=false',
           method: 'POST',
           respond: () => ({ confirmation_token: 'tok-q' }),
         },
@@ -687,7 +692,8 @@ describe('CollectionDetail (mutation path)', () => {
       const del = calls.find((c) => c.init?.method === 'DELETE');
       expect(del?.init?.quietErrorTypes).toEqual(['rating_change_requires_confirmation']);
       // The token issue is not wrapped by the rating dialog, so it stays loud.
-      const issue = calls.find((c) => c.url.endsWith('/confirm-delete'));
+      const issue = calls.find((c) => c.url.includes('/confirm-delete'));
+      expect(issue).toBeDefined();
       expect(issue?.init?.quietErrorTypes).toBeUndefined();
     });
   });
