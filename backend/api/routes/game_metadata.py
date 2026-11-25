@@ -233,7 +233,7 @@ def accept_metadata_assets(
         previous_assets=body.previous_assets,
         cover_asset_url=body.cover_asset_url,
     )
-    return {"job_id": accept_all_job.start(plan, background_tasks), "state": "queued"}
+    return {"job_id": accept_all_job.start(plan, background_tasks, active_user.id), "state": "queued"}
 
 
 @router.get("/metadata-jobs/{job_id}")

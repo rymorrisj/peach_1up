@@ -100,18 +100,21 @@ def _token(bundle, resource, *, user_id=USER_ID, delete_media=True):
     return confirmation_tokens.issue(resource, bundle.id, bind=bind)
 
 
-def _delete_app(db, bundle, *, token=None, user_id=USER_ID, delete_media=True):
+def _delete_app(db, bundle, *, token=None, user_id=USER_ID, delete_media=True, full=False):
+    """The removed paths, or the service's (removed, skipped) pair when *full*."""
     from backend.service.apps.items import delete_app_item_bundle
 
     token = token or _token(bundle, "app_item_bundle")
-    return delete_app_item_bundle(bundle.id, token, db, user_id=user_id, delete_media=delete_media)
+    result = delete_app_item_bundle(bundle.id, token, db, user_id=user_id, delete_media=delete_media)
+    return result if full else result[0]
 
 
-def _delete_game(db, bundle, *, token=None, user_id=USER_ID, delete_media=True):
+def _delete_game(db, bundle, *, token=None, user_id=USER_ID, delete_media=True, full=False):
     from backend.service.games.items import delete_library_collection
 
     token = token or _token(bundle, "game")
-    return delete_library_collection(bundle.id, token, db, user_id=user_id, delete_media=delete_media)
+    result = delete_library_collection(bundle.id, token, db, user_id=user_id, delete_media=delete_media)
+    return result if full else result[0]
 
 
 class TestAppDeleteConfinement:
@@ -166,6 +169,42 @@ class TestAppDeleteConfinement:
 
         assert _delete_app(db, bundle) == [str(folder)]
         assert not folder.exists()
+
+
+class TestSkippedFileCount:
+    """The count of files a delete left on disk, returned with no paths."""
+
+    def test_a_file_outside_the_root_is_counted(self, db, roots):
+        victim = _file(roots["games"] / "other" / "keep.iso")
+        bundle = _app(db, "tool", file_path=victim)
+
+        assert _delete_app(db, bundle, full=True) == ([], 1)
+
+    def test_a_file_another_row_still_uses_is_counted(self, db, roots):
+        shared = _file(roots["apps"] / "shared" / "setup.exe")
+        first = _app(db, "first", file_path=shared)
+        _app(db, "second", file_path=shared)
+
+        assert _delete_app(db, first, full=True) == ([], 1)
+
+    def test_removed_files_are_not_counted(self, db, roots):
+        folder = roots["apps"] / "mine"
+        setup = _file(folder / "setup.exe")
+        bundle = _app(db, "mine", file_path=setup, folder_path=folder, folder_owned=True)
+
+        assert _delete_app(db, bundle, full=True) == ([str(folder)], 0)
+
+    def test_nothing_is_counted_when_media_is_not_deleted(self, db, roots):
+        victim = _file(roots["games"] / "other" / "keep.iso")
+        bundle = _game(db, "doom", file_path=victim)
+
+        assert _delete_game(db, bundle, token=_token(bundle, "game", delete_media=False), delete_media=False, full=True) == ([], 0)
+
+    def test_a_game_file_outside_the_root_is_counted(self, db, roots):
+        victim = _file(roots["apps"] / "tool" / "setup.exe")
+        bundle = _game(db, "doom", file_path=victim)
+
+        assert _delete_game(db, bundle, full=True) == ([], 1)
 
 
 class TestGameDeleteConfinement:
@@ -317,8 +356,9 @@ class TestDeleteIsLogged:
         base = f"/api/v1/{kind}-item-bundle/{bundle.id}"
         token = client.post(f"{base}/confirm-delete", params={"delete_media": "false"}).json()["confirmation_token"]
 
-        with caplog.at_level("INFO", logger="backend.service.media.delete"):
+        with caplog.at_level("INFO", logger="backend.audit"):
             resp = client.delete(base, params={"confirmation_token": token, "delete_media": "false"})
 
-        assert resp.status_code == 204, resp.text
+        assert resp.status_code == 200, resp.text
+        assert resp.json() == {"skipped_file_count": 0}
         assert any(f"user {USER_ID} deleted {kind}_item_bundle {bundle.id}" in r.getMessage() for r in caplog.records)

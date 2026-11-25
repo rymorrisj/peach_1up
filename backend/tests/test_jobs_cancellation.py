@@ -15,9 +15,11 @@ def _reset_jobs():
 
     jobs._jobs.clear()
     jobs._cancel_events.clear()
+    jobs._owners.clear()
     yield
     jobs._jobs.clear()
     jobs._cancel_events.clear()
+    jobs._owners.clear()
 
 
 class TestRequestCancel:
@@ -27,7 +29,7 @@ class TestRequestCancel:
         the running job loop reads them that way."""
         from backend.core import jobs
 
-        job_id = jobs.create("upload")
+        job_id = jobs.create("upload", user_id=1)
 
         result = jobs.request_cancel(job_id)
 
@@ -41,7 +43,7 @@ class TestRequestCancel:
         with no field mutated, never resurrected into 'cancelling'."""
         from backend.core import jobs
 
-        job_id = jobs.create("upload")
+        job_id = jobs.create("upload", user_id=1)
         jobs.complete(job_id, result={"ok": True}, message="Finished")
         before = jobs.get(job_id)
 
@@ -67,7 +69,7 @@ class TestUpdateProgressClamp:
         manifest can push the ratio outside 0..1 and past the UI's bar."""
         from backend.core import jobs
 
-        job_id = jobs.create("upload")
+        job_id = jobs.create("upload", user_id=1)
 
         jobs.update(job_id, progress=2.5)
         assert jobs.get(job_id)["progress"] == 1.0
@@ -94,10 +96,10 @@ class TestRetentionSweep:
         t0 = 1_000_000.0
         monkeypatch.setattr(jobs.time, "time", lambda: t0)
 
-        finished_id = jobs.create("upload")
+        finished_id = jobs.create("upload", user_id=1)
         jobs.complete(finished_id, result={"ok": True})
 
-        processing_id = jobs.create("upload")
+        processing_id = jobs.create("upload", user_id=1)
 
         monkeypatch.setattr(jobs.time, "time", lambda: t0 + jobs._RETAIN_SECONDS + 10)
 
@@ -121,7 +123,7 @@ class TestRetentionSweep:
         t0 = 1_000_000.0
         monkeypatch.setattr(jobs.time, "time", lambda: t0)
 
-        finished_id = jobs.create("upload")
+        finished_id = jobs.create("upload", user_id=1)
         jobs.complete(finished_id, result={"ok": True})
         assert finished_id in jobs._cancel_events
 
@@ -135,8 +137,8 @@ class TestMeta:
     def test_meta_defaults_empty_and_update_merges_keys(self):
         from backend.core import jobs
 
-        plain = jobs.create("upload")
-        job_id = jobs.create("metadata_apply", meta={"done": 0, "total": 3})
+        plain = jobs.create("upload", user_id=1)
+        job_id = jobs.create("metadata_apply", user_id=1, meta={"done": 0, "total": 3})
         assert jobs.get(plain)["meta"] == {}
 
         snapshot = jobs.get(job_id)
@@ -149,7 +151,7 @@ class TestMeta:
     def test_meta_survives_a_failure(self):
         from backend.core import jobs
 
-        job_id = jobs.create("metadata_apply")
+        job_id = jobs.create("metadata_apply", user_id=1)
         jobs.update(job_id, meta={"error": {"code": "disk_full", "message": "The disk is full."}})
         jobs.fail(job_id, "The disk is full.")
 

@@ -559,6 +559,58 @@ class TestStaleLock:
         plan.release()
         assert media_link_mod._running_applies == {}
 
+    def test_a_lock_whose_job_just_started_is_not_stale(self, db, env, monkeypatch):
+        from fastapi import HTTPException
+
+        import backend.service.games.media_link as media_link_mod
+        from backend.service.games.media_link import LOCK_STALE_SECONDS, ApplyPlan, prepare_apply
+
+        game = _game(db)
+        taken_at = time.monotonic() - LOCK_STALE_SECONDS - 1
+        monkeypatch.setattr(media_link_mod, "_running_applies", {("game", game.id): taken_at})
+        plan = ApplyPlan(
+            game_id=game.id,
+            assets=[],
+            previous_assets=None,
+            cover_asset_url=None,
+            root=env.media,
+            lock_keys=[("game", game.id)],
+            acquired_at=taken_at,
+        )
+
+        plan.restart_window()
+
+        with pytest.raises(HTTPException) as exc_info:
+            prepare_apply(game.id, _assets(_url(0)), db)
+        assert exc_info.value.status_code == 409
+        plan.release()
+        assert media_link_mod._running_applies == {}
+
+    def test_a_job_that_starts_late_keeps_its_lock_while_it_runs(self, db, env):
+        """The thread pool can hold a job past the stale window. Once it runs,
+        a second apply must still be refused."""
+        from fastapi import HTTPException
+
+        import backend.service.games.media_link as media_link_mod
+        from backend.service.games.media_link import LOCK_STALE_SECONDS, prepare_apply, run_apply
+
+        game = _game(db)
+        plan = prepare_apply(game.id, _assets(_url(0)), db)
+        plan.acquired_at = time.monotonic() - LOCK_STALE_SECONDS - 1
+        media_link_mod._running_applies[("game", game.id)] = plan.acquired_at
+        refused: list[int] = []
+
+        def _second_apply_while_running(done, total, label):
+            try:
+                prepare_apply(game.id, _assets(_url(1)), db)
+            except HTTPException as exc:
+                refused.append(exc.status_code)
+
+        run_apply(plan, db, progress=_second_apply_while_running)
+
+        assert refused and set(refused) == {409}
+        assert media_link_mod._running_applies == {}
+
     def test_a_fresh_lock_still_blocks(self, db, env, monkeypatch):
         from fastapi import HTTPException
 

@@ -292,6 +292,33 @@ class TestSweepOrphans:
         assert removed == 0
         assert loose.is_file()
 
+    def test_symlinked_child_is_skipped_and_not_counted(self, tmp_path, monkeypatch):
+        """A symlink (or Windows junction) in the staging root is never
+        followed, so the directory it points at keeps its contents and the
+        link does not count as a removed staging dir."""
+        from backend.service.uploads import core
+
+        _patch_library_path(monkeypatch, tmp_path)
+
+        root = core.tmp_root()
+        root.mkdir(parents=True, exist_ok=True)
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / "keep.txt").write_text("x")
+        link = root / "linked-upload-id"
+        try:
+            link.symlink_to(outside, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            pytest.skip("symlinks are not available in this environment")
+
+        real_time = core.time.time()
+        monkeypatch.setattr(core.time, "time", lambda: real_time + 10_000)
+
+        removed = core.sweep_orphans(60.0)
+
+        assert removed == 0
+        assert (outside / "keep.txt").is_file()
+
 
 # INTEGRATION TEST NEEDED: store_chunk's cumulative-bytes guard under real
 # concurrency. The read-check-write of slot["received_bytes"] is split across

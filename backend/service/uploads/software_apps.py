@@ -21,20 +21,17 @@ the route layer before a session is even created.
 
 from __future__ import annotations
 
-import shutil
 from pathlib import Path
 
 from sqlalchemy.orm import Session
 
 from backend.core import jobs
-from backend.core.logger import get_logger
 from backend.models.app import AppItem, AppItemBundle
 from backend.service.uploads import core as cu
+
 from backend.service.uploads.registry import UploadDomain, register_domain
 from backend.service.utils.file_types import file_type_from_path
 from backend.service.utils.slug_generator import unique_slug
-
-logger = get_logger(__name__)
 
 
 def _generate_app_slug(name: str, db: Session) -> str:
@@ -52,7 +49,7 @@ def finalize_reassembled(reasm: cu.ReassembledUpload, media_root: Path, db: Sess
     reassemble() created exclusively for this upload, so folder_owned=True
     on all of them (mirrors GameItemBundle's multi-disc "set" ingest)."""
     del media_root  # dest_dir under it is already resolved on reasm
-    try:
+    with cu.discard_on_failure(reasm, db):
         title = reasm.title or reasm.dest_dir.name
         bundle = AppItemBundle(
             title=title,
@@ -90,29 +87,17 @@ def finalize_reassembled(reasm: cu.ReassembledUpload, media_root: Path, db: Sess
             "title": bundle.title,
             "disc_count": len(leaves) if reasm.kind == "folder" else None,
         }
-    except Exception:
-        db.rollback()
-        shutil.rmtree(reasm.dest_dir, ignore_errors=True)
-        raise
 
 
 def finalize_background(upload_id: str, media_root: str, job_id: str) -> None:
-    """BackgroundTask entry: own DB session, report to core.jobs, never raise."""
-    from backend.core.database import get_engine
+    """BackgroundTask entry (see cu.run_job), job messages are fixed."""
 
-    db = Session(get_engine())
-    try:
+    def work(db: Session) -> dict:
         jobs.update(job_id, progress=0.0, message="Reassembling upload…")
         reasm = cu.reassemble(upload_id, Path(media_root), job_id=job_id)
-        result = finalize_reassembled(reasm, Path(media_root), db)
-        jobs.complete(job_id, result=result, message=f'Added "{result.get("title", "upload")}".')
-    except Exception as exc:  # noqa: BLE001, background tasks must not propagate
-        logger.exception("Background app upload finalize failed: upload_id=%s", upload_id)
-        db.rollback()
-        cu.abort(upload_id)
-        jobs.fail(job_id, str(exc))
-    finally:
-        db.close()
+        return finalize_reassembled(reasm, Path(media_root), db)
+
+    cu.run_job(job_id, "app upload", work, upload_id=upload_id)
 
 
 def _root() -> Path:

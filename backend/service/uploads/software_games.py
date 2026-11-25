@@ -24,13 +24,17 @@ from pathlib import Path
 from sqlalchemy.orm import Session
 
 from backend.core import jobs
-from backend.core.logger import get_logger
 from backend.service.games import folder_ingest
 from backend.service.games import items as lib_svc
 from backend.service.uploads import core as cu
+
 from backend.service.uploads.registry import UploadDomain, register_domain
 
-logger = get_logger(__name__)
+# Expected rejections and their fixed job messages, shared with path_import.
+EXPECTED_ERRORS = {
+    lib_svc._ItemAlreadyExists: "This upload's content is already in the library.",
+    lib_svc._SlugCollision: "Import collided with a concurrent change, please retry.",
+}
 
 
 def finalize_reassembled(reasm: cu.ReassembledUpload, domain_root: Path, db: Session) -> dict:
@@ -44,7 +48,7 @@ def finalize_reassembled(reasm: cu.ReassembledUpload, domain_root: Path, db: Ses
     destination is removed here if ingest fails so a failed finalize never
     leaves an orphan under SOFTWARE_PATH.
     """
-    try:
+    with cu.discard_on_failure(reasm, db):
         if reasm.kind == "file":
             from backend.service.utils.upload_utils import find_existing_duplicate
 
@@ -109,51 +113,17 @@ def finalize_reassembled(reasm: cu.ReassembledUpload, domain_root: Path, db: Ses
             "title": collection.title,
             "disc_count": disc_count,
         }
-    except Exception:
-        # Reassembled bytes live under SOFTWARE_PATH but were never persisted, drop
-        # them (reused-duplicate already removed dest_dir above; ignore_errors
-        # makes the double-remove safe).
-        shutil.rmtree(reasm.dest_dir, ignore_errors=True)
-        raise
 
 
 def finalize_background(upload_id: str, domain_root: str, job_id: str) -> None:
-    """BackgroundTask entry: own DB session, report to core.jobs, never raise.
+    """BackgroundTask entry (see cu.run_job), job messages are fixed."""
 
-    _ItemAlreadyExists/_SlugCollision are caught ahead of the generic handler
-    below so a duplicate-content or slug-collision upload gets the same clean,
-    specific job error message the old inline finalize path's HTTP 409 used to
-    carry (_ItemAlreadyExists in particular never sets its own message, so
-    falling through to the generic `str(exc)` handler would leave the job's
-    error blank, mirrors service.games.path_import.import_background's
-    handling of the same exception for server-side-path imports).
-    """
-    from backend.core.database import get_engine
-
-    db = Session(get_engine())
-    try:
+    def work(db: Session) -> dict:
         jobs.update(job_id, progress=0.0, message="Reassembling upload…")
         reasm = cu.reassemble(upload_id, Path(domain_root), job_id=job_id)
-        result = finalize_reassembled(reasm, Path(domain_root), db)
-        jobs.complete(job_id, result=result, message=f'Added "{result.get("title", "upload")}".')
-    except lib_svc._ItemAlreadyExists:
-        # Matches the fixed message the old route-level 409 used for this
-        # exception (it never set its own message, see the class docstring).
-        logger.info("Upload finalize skipped, already in library: upload_id=%s", upload_id)
-        db.rollback()
-        cu.abort(upload_id)
-        jobs.fail(job_id, "This upload's content is already in the library.")
-    except lib_svc._SlugCollision as exc:
-        db.rollback()
-        cu.abort(upload_id)
-        jobs.fail(job_id, str(exc))
-    except Exception as exc:  # noqa: BLE001, background tasks must not propagate
-        logger.exception("Background upload finalize failed: upload_id=%s", upload_id)
-        db.rollback()
-        cu.abort(upload_id)
-        jobs.fail(job_id, str(exc))
-    finally:
-        db.close()
+        return finalize_reassembled(reasm, Path(domain_root), db)
+
+    cu.run_job(job_id, "game upload", work, upload_id=upload_id, expected=EXPECTED_ERRORS)
 
 
 def _root() -> Path:

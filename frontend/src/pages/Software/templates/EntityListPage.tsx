@@ -8,7 +8,8 @@ import ConfirmModal from '@/components/common/ConfirmModal';
 import EmptyState from '@/components/common/EmptyState';
 import LoadingSpinner from '@/components/common/LoadingSpinner';
 import { useConfirm } from '@/hooks/useConfirm';
-import { useConfirmToken } from '@/hooks/useConfirmToken';
+import { skippedFilesNotice, useConfirmToken } from '@/hooks/useConfirmToken';
+import type { DeleteResult } from '@/hooks/useConfirmToken';
 import { useRatingChangeConfirm } from '@/hooks/useRatingChangeConfirm';
 import { useToast } from '@/ui/ToastProvider';
 import { PLATFORM_LABELS } from '@/generated/constants';
@@ -232,17 +233,22 @@ export function EntityListPage<TBundle extends EntityBundleBase>({
       // A game delete can loosen linked media's effective rating (409 until
       // confirmed). A fresh token per attempt, since the prompt can outlast
       // the token's 60s TTL. App deletes never raise it.
+      let result: DeleteResult;
       const completed = await withRatingChangeConfirm(async (confirmRatingChange) => {
         const token = await issueToken(`${base}/confirm-delete`, {
           deleteMedia: checkedDeleteMedia,
         });
-        await consumeToken(base, token, {
+        result = await consumeToken(base, token, {
           confirmRatingChange,
           deleteMedia: checkedDeleteMedia,
           ratingChangeHandled: true,
         });
       });
-      if (completed) invalidate();
+      if (completed) {
+        invalidate();
+        const notice = skippedFilesNotice(result);
+        if (notice) showToast(notice, 'info');
+      }
     } catch (err) {
       showToast(err instanceof ApiError ? err.detail : 'Remove failed.', 'error');
     }

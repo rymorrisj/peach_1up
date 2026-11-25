@@ -1,8 +1,10 @@
 import { useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { apiFetch, ApiError } from '@/api/client';
+import { useToast } from '@/ui/ToastProvider';
 import { useConfirm } from './useConfirm';
-import { useConfirmToken } from './useConfirmToken';
+import { skippedFilesNotice, useConfirmToken } from './useConfirmToken';
+import type { DeleteResult } from './useConfirmToken';
 import { useRatingChangeConfirm } from './useRatingChangeConfirm';
 
 interface UseDeleteCollectionOptions {
@@ -32,6 +34,7 @@ export function useDeleteCollection({
   onDeleted,
 }: UseDeleteCollectionOptions) {
   const queryClient = useQueryClient();
+  const { showToast } = useToast();
 
   const deleteMediaOverrideMutation = useMutation<void, Error, boolean>({
     mutationFn: (value) => {
@@ -89,12 +92,13 @@ export function useDeleteCollection({
       const checkedDeleteMedia = getDeleteCheckboxValue();
       // A fresh token per attempt: the rating-change prompt can outlast the
       // token's 60s TTL.
+      let result: DeleteResult;
       const completed = await withRatingChangeConfirm(async (confirmRatingChange) => {
         const token = await issueDeleteToken(
           `/api/v1/game-item-bundle/${collectionId}/confirm-delete`,
           { deleteMedia: checkedDeleteMedia },
         );
-        await consumeDeleteToken(`/api/v1/game-item-bundle/${collectionId}`, token, {
+        result = await consumeDeleteToken(`/api/v1/game-item-bundle/${collectionId}`, token, {
           confirmRatingChange,
           deleteMedia: checkedDeleteMedia,
           ratingChangeHandled: true,
@@ -105,6 +109,8 @@ export function useDeleteCollection({
         return;
       }
       queryClient.invalidateQueries({ queryKey: ['game', 'list'] });
+      const notice = skippedFilesNotice(result);
+      if (notice) showToast(notice, 'info');
       onDeleted();
     } catch (err) {
       setDeleteError(err instanceof ApiError ? err.detail : 'Delete failed.');

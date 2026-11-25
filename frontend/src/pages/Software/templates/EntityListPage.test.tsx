@@ -65,7 +65,7 @@ interface RecordedCall {
   method: string;
 }
 
-function mockApi(entities: unknown[]): RecordedCall[] {
+function mockApi(entities: unknown[], deleteResult?: unknown): RecordedCall[] {
   const calls: RecordedCall[] = [];
   vi.mocked(apiFetch).mockImplementation((url: unknown, init?: RequestInit) => {
     const u = typeof url === 'string' ? url : '';
@@ -84,7 +84,7 @@ function mockApi(entities: unknown[]): RecordedCall[] {
       return Promise.resolve({ confirmation_token: 'test-confirmation-token' });
     }
     if (method === 'DELETE' && u.startsWith('/api/v1/app-item-bundle/')) {
-      return Promise.resolve(undefined);
+      return Promise.resolve(deleteResult);
     }
     return Promise.resolve([]);
   });
@@ -144,5 +144,39 @@ describe('EntityListPage', () => {
       );
       expect(calls.some((c) => c.method === 'PATCH')).toBe(false);
     });
+  });
+
+  async function removeMyApp(user: ReturnType<typeof userEvent.setup>) {
+    await waitFor(() => {
+      expect(screen.getAllByText('My App').length).toBeGreaterThan(0);
+    });
+    await user.click(screen.getByRole('button', { name: 'Remove My App' }));
+    await waitFor(() => expect(screen.getByRole('dialog')).toBeInTheDocument());
+    await user.click(screen.getByRole('button', { name: 'Confirm' }));
+  }
+
+  it('tells the user how many files a delete left on disk', async () => {
+    const user = userEvent.setup();
+    mockApi([minimalApp()], { skipped_file_count: 2 });
+    renderPage();
+
+    await removeMyApp(user);
+
+    expect(
+      await screen.findByText(
+        '2 files were left on disk because they are outside the library or still used elsewhere.',
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it('shows no left-on-disk notice when the count is zero', async () => {
+    const user = userEvent.setup();
+    const calls = mockApi([minimalApp()], { skipped_file_count: 0 });
+    renderPage();
+
+    await removeMyApp(user);
+
+    await waitFor(() => expect(calls.some((c) => c.method === 'DELETE')).toBe(true));
+    expect(screen.queryByText(/left on disk/)).not.toBeInTheDocument();
   });
 });

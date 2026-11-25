@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Optional
 
 from pydantic import BaseModel
 
-from backend.core.logger import get_logger
+from backend.core.logger import get_audit_logger
 from backend.service.media.file_cleanup import (
     clear_cover_references,
     matching_row_ids,
@@ -28,7 +28,7 @@ if TYPE_CHECKING:
     from backend.models.media import MediaItem, MediaItemBundle
     from backend.models.user import UserItem
 
-_log = get_logger(__name__)
+_audit = get_audit_logger()
 
 
 class MediaDeletePreview(BaseModel):
@@ -51,7 +51,7 @@ def should_delete_media(delete_media: Optional[bool]) -> bool:
 
 def log_delete(user: "UserItem", resource: str, resource_id: int, removed: list[str]) -> None:
     """Audit line for a destructive delete: who, what, and how many files."""
-    _log.info(
+    _audit.info(
         "Destructive operation: user %s deleted %s %s, %d file(s) removed from disk",
         user.id,
         resource,

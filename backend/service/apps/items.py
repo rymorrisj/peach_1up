@@ -166,10 +166,11 @@ def delete_app_item_bundle(
     *,
     user_id: int,
     delete_media: bool | None = None,
-) -> list[str]:
+) -> tuple[list[str], int]:
     """Delete one app collection after consuming its confirmation token, which
     must have been issued to *user_id* for the same *delete_media* value and
-    the same leaves. Returns the media paths removed from disk.
+    the same leaves. Returns the media paths removed from disk and how many
+    targets were left on disk (outside the root, or still used by a row).
 
     *delete_media* overrides the delete-media decision for this call only
     (None falls back to the collection's override, then the global setting),
@@ -208,4 +209,5 @@ def delete_app_item_bundle(
 
     db.delete(collection)  # ON DELETE CASCADE removes the leaf rows
     db.commit()
-    return remove_leaf_media(targets, media_root, db) if targets else []
+    removed = remove_leaf_media(targets, media_root, db) if targets else []
+    return removed, len(targets) - len(removed)

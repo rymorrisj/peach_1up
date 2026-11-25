@@ -1,8 +1,9 @@
 """Background-job status endpoints for the nav-bell notification centre.
 
-Read-only view over core.jobs (upload finalization + large scans). Any
-authenticated user may poll, jobs carry no sensitive payload, only progress and
-a title/summary.
+Read-only view over core.jobs (upload finalization + large scans). A job
+carries titles and import results, so a user sees only the jobs they created
+and the owner account sees all. A job that is another user's, missing or
+expired answers with the same 404. The creator's id is never returned.
 """
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -15,13 +16,13 @@ router = APIRouter(prefix="/api/v1/jobs", tags=["jobs"])
 
 
 @router.get("")
-def list_jobs(_: UserItem = Depends(get_active_user)):
-    return jobs.list_recent()
+def list_jobs(active_user: UserItem = Depends(get_active_user)):
+    return jobs.list_recent(viewer=active_user)
 
 
 @router.get("/{job_id}")
-def get_job(job_id: str, _: UserItem = Depends(get_active_user)):
-    job = jobs.get(job_id)
+def get_job(job_id: str, active_user: UserItem = Depends(get_active_user)):
+    job = jobs.get(job_id, viewer=active_user)
     if job is None:
         raise HTTPException(status_code=404, detail="Job not found.")
     return job

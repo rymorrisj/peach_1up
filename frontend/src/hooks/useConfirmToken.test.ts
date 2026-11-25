@@ -1,5 +1,5 @@
 import { renderHook, act } from '@testing-library/react';
-import { useConfirmToken } from '@/hooks/useConfirmToken';
+import { skippedFilesNotice, useConfirmToken } from '@/hooks/useConfirmToken';
 
 vi.mock('@/api/client', () => ({
   apiFetch: vi.fn(),
@@ -190,5 +190,22 @@ describe('useConfirmToken', () => {
     expect(
       mockApiFetch.mock.calls.every(([, init]) => (init as RequestInit)?.method === 'POST'),
     ).toBe(true);
+  });
+});
+
+describe('skippedFilesNotice', () => {
+  it('is null for no body, a zero count or a missing count', () => {
+    expect(skippedFilesNotice(undefined)).toBeNull();
+    expect(skippedFilesNotice({})).toBeNull();
+    expect(skippedFilesNotice({ skipped_file_count: 0 })).toBeNull();
+  });
+
+  it('is one plain line with the count, and no paths, when it is above zero', () => {
+    expect(skippedFilesNotice({ skipped_file_count: 1 })).toBe(
+      '1 file was left on disk because it is outside the library or still used elsewhere.',
+    );
+    expect(skippedFilesNotice({ skipped_file_count: 3 })).toBe(
+      '3 files were left on disk because they are outside the library or still used elsewhere.',
+    );
   });
 });

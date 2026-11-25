@@ -134,7 +134,7 @@ def issue_delete_token(
     return {"confirmation_token": token, "expires_in_seconds": TOKEN_TTL}
 
 
-@router.delete("/app-item-bundle/{collection_id}", status_code=204)
+@router.delete("/app-item-bundle/{collection_id}")
 def delete_app_item_bundle(
     collection_id: int,
     confirmation_token: str = Query(...),
@@ -147,10 +147,11 @@ def delete_app_item_bundle(
     # Checked before the service consumes the token, so a hidden bundle
     # 404s exactly like a missing one and the token stays unspent.
     get_filtered_app_item(collection_id, active_user, db)
-    removed = app_svc.delete_app_item_bundle(
+    removed, skipped = app_svc.delete_app_item_bundle(
         collection_id, confirmation_token, db, user_id=active_user.id, delete_media=delete_media
     )
     log_delete(active_user, "app_item_bundle", collection_id, removed)
+    return {"skipped_file_count": skipped}
 
 
 # ---------------------------------------------------------------------------

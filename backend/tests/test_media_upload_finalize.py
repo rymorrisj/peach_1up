@@ -167,10 +167,10 @@ class TestFinalizeBackground:
 
         monkeypatch.setattr(database_mod, "get_engine", lambda: db.get_bind())
 
-        job_id = jobs.create("upload", message="Uploading")
+        job_id = jobs.create("upload", message="Uploading", user_id=1)
         software_media.finalize_background("u1", str(tmp_path / "media"), job_id)
 
         job = jobs.get(job_id)
         assert job["status"] == "error"
-        assert "media kind" in job["error"]
+        assert job["error"] == "Unexpected error. See the server log. Nothing was added."
         assert not reasm.dest_dir.exists()

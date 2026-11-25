@@ -37,7 +37,7 @@ def _start(db, game, assets, **kwargs):
     from backend.service.games.media_link import prepare_apply
 
     tasks = BackgroundTasks()
-    job_id = accept_all_job.start(prepare_apply(game.id, assets, db, **kwargs), tasks)
+    job_id = accept_all_job.start(prepare_apply(game.id, assets, db, **kwargs), tasks, 1)
     return job_id, tasks
 
 
@@ -126,7 +126,7 @@ class TestLifecycle:
     def test_a_job_of_another_kind_is_not_visible_here(self):
         from backend.core import jobs
 
-        scan_id = jobs.create("scan")
+        scan_id = jobs.create("scan", user_id=1)
         try:
             assert _status(scan_id) is None
         finally:
@@ -509,7 +509,7 @@ class TestStatusAndCancelRoutes:
     def test_another_kind_of_job_is_404(self, client):
         from backend.core import jobs
 
-        job_id = jobs.create("scan")
+        job_id = jobs.create("scan", user_id=1)
         try:
             assert client.get(f"{_ROUTE}/metadata-jobs/{job_id}").status_code == 404
             assert client.post(f"{_ROUTE}/metadata-jobs/{job_id}/cancel").status_code == 404

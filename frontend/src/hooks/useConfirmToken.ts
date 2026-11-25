@@ -16,6 +16,18 @@ export interface ConsumeOptions {
   ratingChangeHandled?: boolean;
 }
 
+/** Body of a game or app delete, undefined for every other (204) delete. */
+export type DeleteResult = { skipped_file_count?: number } | undefined;
+
+/** One plain line for the toast when a delete left files on disk, else null. */
+export function skippedFilesNotice(result: DeleteResult): string | null {
+  const count = result?.skipped_file_count ?? 0;
+  if (count <= 0) return null;
+  return `${count} ${count === 1 ? 'file was' : 'files were'} left on disk because ${
+    count === 1 ? 'it is' : 'they are'
+  } outside the library or still used elsewhere.`;
+}
+
 export function useConfirmToken() {
   /** The delete token is bound to the delete_media choice, so pass the same
    *  `deleteMedia` here that `consume` will send. */
@@ -35,13 +47,13 @@ export function useConfirmToken() {
     deleteUrl: string,
     token: string,
     options: ConsumeOptions = {},
-  ): Promise<void> {
+  ): Promise<DeleteResult> {
     const confirmParam = options.confirmRatingChange ? '&confirm_rating_change=true' : '';
     const deleteMediaParam =
       options.deleteMedia === undefined
         ? ''
         : `&delete_media=${options.deleteMedia ? 'true' : 'false'}`;
-    await apiFetch(
+    return apiFetch<DeleteResult>(
       `${deleteUrl}?confirmation_token=${encodeURIComponent(token)}${confirmParam}${deleteMediaParam}`,
       {
         method: 'DELETE',

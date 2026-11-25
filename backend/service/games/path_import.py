@@ -43,15 +43,13 @@ from pathlib import Path
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
-from backend.core.logger import get_logger
 from backend.service.games import items as lib_svc
 from backend.service.uploads import core as cu
+
 from backend.service.uploads import software_games as upload_finalize
 from backend.service.utils.path_utils import is_within_roots, resolve_under, safe_basename
 from backend.service.utils.slug_generator import unique_slug
 from backend.service.utils.upload_utils import DEFAULT_MAX_BYTES
-
-logger = get_logger(__name__)
 
 
 def source_size(source: Path) -> int:
@@ -237,45 +235,23 @@ def import_background(
     job_id: str,
     delete_original: bool,
 ) -> None:
-    """BackgroundTask entry: own DB session, report to core.jobs, never raise."""
+    """BackgroundTask entry (see cu.run_job), job messages are fixed."""
     from backend.core import jobs
-    from backend.core.database import get_engine
 
-    db = Session(get_engine())
     source = Path(source_path)
     root = Path(domain_root)
-    try:
-        in_place = is_within_roots(source, [root])
-        if in_place:
+
+    def work(db: Session) -> dict:
+        if is_within_roots(source, [root]):
             jobs.update(job_id, progress=0.5, message="Importing…")
-            result = _import_in_place(source, title, db, delete_original)
-        else:
-            jobs.update(
-                job_id,
-                progress=0.1,
-                message="Moving into library…" if delete_original else "Copying into library…",
-            )
-            reasm = stage_from_source(source, title, root, move=delete_original)
-            jobs.update(job_id, progress=0.6, message="Importing…")
-            result = upload_finalize.finalize_reassembled(reasm, root, db)
-        jobs.complete(job_id, result=result, message=f'Added "{result.get("title", "import")}".')
-    except lib_svc._ItemAlreadyExists as exc:
-        # A duplicate-import attempt is an expected rejection, not a real
-        # failure, _ItemAlreadyExists never sets its own message (its __init__
-        # only stores the colliding collection), so str(exc) is always empty
-        # here, that's what previously left jobs.fail() writing an empty
-        # message, and the Activity panel falling back to a bare status word.
-        # This mirrors software_games.finalize_background's handling of the
-        # same exception for chunked uploads, both give a clean message
-        # instead of the blank one str(exc) would otherwise produce.
-        title = exc.collection.title if exc.collection else None
-        message = f'"{title}" is already in the library.' if title else "This item is already in the library."
-        logger.info("Background path import skipped, already in library: source=%s", source)
-        db.rollback()
-        jobs.fail(job_id, message)
-    except Exception as exc:  # noqa: BLE001, background tasks must not propagate
-        logger.exception("Background path import failed: source=%s", source)
-        db.rollback()
-        jobs.fail(job_id, str(exc))
-    finally:
-        db.close()
+            return _import_in_place(source, title, db, delete_original)
+        jobs.update(
+            job_id,
+            progress=0.1,
+            message="Moving into library…" if delete_original else "Copying into library…",
+        )
+        reasm = stage_from_source(source, title, root, move=delete_original)
+        jobs.update(job_id, progress=0.6, message="Importing…")
+        return upload_finalize.finalize_reassembled(reasm, root, db)
+
+    cu.run_job(job_id, "path import", work, expected=upload_finalize.EXPECTED_ERRORS)

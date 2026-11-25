@@ -33,7 +33,7 @@ from fastapi import HTTPException
 from sqlalchemy.exc import IntegrityError
 
 from backend.core.logger import get_logger
-from backend.service.utils.path_utils import asset_staging_root, media_root, safe_basename
+from backend.service.utils.path_utils import asset_staging_root, is_link, media_root, safe_basename
 
 if TYPE_CHECKING:
     from sqlalchemy.orm import Session
@@ -103,6 +103,18 @@ class ApplyPlan:
     created_count: int = 0
     cover_set: bool = False
     _released: bool = False
+
+    def restart_window(self) -> None:
+        """Restart the stale window when the job starts working, so a thread-pool
+        delay cannot let a second apply take over. A key already taken over is left alone."""
+        with _running_guard:
+            if self._released:
+                return
+            now = time.monotonic()
+            for key in self.lock_keys:
+                if _running_applies.get(key) == self.acquired_at:
+                    _running_applies[key] = now
+            self.acquired_at = now
 
     def release(self) -> None:
         """Release the locks once; later calls do nothing, so a key another
@@ -307,6 +319,7 @@ def run_apply(
     from backend.models.game import GameItemBundle
 
     try:
+        plan.restart_window()
         game = db.get(GameItemBundle, plan.game_id)
         if not game:
             raise HTTPException(status_code=404, detail="Game not found.")
@@ -475,7 +488,7 @@ def sweep_stale_apply_dirs() -> int:
         root = asset_staging_root()
     except ValueError:
         return 0
-    if root.is_symlink() or root.is_junction() or not root.is_dir():
+    if is_link(root) or not root.is_dir():
         return 0
     cutoff = time.time() - STAGING_STALE_SECONDS
     removed = 0
@@ -483,8 +496,7 @@ def sweep_stale_apply_dirs() -> int:
         try:
             if (
                 not child.name.startswith("apply-")
-                or child.is_symlink()
-                or child.is_junction()
+                or is_link(child)
                 or not child.is_dir()
                 or child.stat().st_mtime > cutoff
             ):

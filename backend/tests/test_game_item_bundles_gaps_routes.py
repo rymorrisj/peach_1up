@@ -367,7 +367,7 @@ class TestTriggerScanJobTiming:
         result = game_item_bundles.trigger_scan(
             request=None,
             background_tasks=background_tasks,
-            _=UserItem(id=1, name="Tester", is_owner=False, can_manage_game=True),
+            active_user=UserItem(id=1, name="Tester", is_owner=False, can_manage_game=True),
         )
 
         assert result["started"] is True

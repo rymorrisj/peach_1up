@@ -424,7 +424,7 @@ class TestSoftwareUploadRoute:
         assert token_resp.status_code == 200, token_resp.text
         token = token_resp.json()["confirmation_token"]
         del_resp = c.delete(f"/api/v1/game-item-bundle/{collection_id}", params={"confirmation_token": token})
-        assert del_resp.status_code == 204, del_resp.text
+        assert del_resp.status_code == 200, del_resp.text
 
         files_after_remove = self._media_files(media_path)
         assert len(files_after_remove) == 1  # remove, not delete, file stays on disk

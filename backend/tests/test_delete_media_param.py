@@ -126,7 +126,7 @@ class TestGameDelete:
         base = f"/api/v1/game-item-bundle/{game.id}"
 
         resp = client.delete(base, params={"confirmation_token": _token(client, base, "true"), "delete_media": "true"})
-        assert resp.status_code == 204, resp.text
+        assert resp.status_code == 200, resp.text
         assert media_deletes == ["game"]
 
     def test_param_false_overrides_a_true_override_for_this_delete(self, client, mem_db_session, media_deletes):
@@ -134,14 +134,14 @@ class TestGameDelete:
         base = f"/api/v1/game-item-bundle/{game.id}"
 
         resp = client.delete(base, params={"confirmation_token": _token(client, base, "false"), "delete_media": "false"})
-        assert resp.status_code == 204, resp.text
+        assert resp.status_code == 200, resp.text
         assert media_deletes == []
 
     def test_omitted_param_falls_back_to_the_stored_override(self, client, mem_db_session, media_deletes):
         game = _game(mem_db_session, override=True)
         base = f"/api/v1/game-item-bundle/{game.id}"
 
-        assert client.delete(base, params={"confirmation_token": _token(client, base)}).status_code == 204
+        assert client.delete(base, params={"confirmation_token": _token(client, base)}).status_code == 200
         assert media_deletes == ["game"]
 
 
@@ -161,5 +161,5 @@ class TestAppDelete:
         if param is not None:
             params["delete_media"] = param
 
-        assert client.delete(base, params=params).status_code == 204
+        assert client.delete(base, params=params).status_code == 200
         assert media_deletes == (["app"] if expected else [])

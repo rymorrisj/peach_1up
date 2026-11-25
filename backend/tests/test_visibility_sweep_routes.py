@@ -406,7 +406,7 @@ class TestAppBundleRoutes:
             f"/api/v1/app-item-bundle/{app.id}",
             params={"confirmation_token": token, "delete_media": "false"},
         )
-        assert resp.status_code == 204, resp.text
+        assert resp.status_code == 200, resp.text
         assert db.get(AppItemBundle, app.id) is None
 
 

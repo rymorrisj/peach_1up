@@ -82,7 +82,7 @@ def _build_domain_router(domain_name: str, permission_flag: str) -> APIRouter:
     def init_upload(
         body: InitBody,
         request: Request,
-        _: UserItem = require_permission(permission_flag),
+        active_user: UserItem = require_permission(permission_flag),
     ):
         domain = registry.get_domain(domain_name)
         if body.kind not in domain.allowed_kinds:
@@ -123,7 +123,7 @@ def _build_domain_router(domain_name: str, permission_flag: str) -> APIRouter:
         # resolve it. Attached to the session (not returned for the client to
         # echo back at /complete) so /complete resolves it itself instead of
         # trusting a client-supplied job_id to identify which job to update.
-        job_id = jobs.create("upload", message=f'Uploading "{title or "upload"}"…')
+        job_id = jobs.create("upload", message=f'Uploading "{title or "upload"}"…', user_id=active_user.id)
         cu.set_job_id(upload_id, job_id)
 
         return {

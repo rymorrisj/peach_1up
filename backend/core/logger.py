@@ -126,6 +126,15 @@ def get_logger(name: str) -> logging.Logger:
     return logger
 
 
+def get_audit_logger() -> logging.Logger:
+    """Logger for destructive-operation audit lines. Stays at INFO in production so
+    they reach app.log, while get_logger keeps every other logger at ERROR."""
+    logger = logging.getLogger("backend.audit")
+    logger.propagate = True
+    logger.setLevel(logging.INFO)
+    return logger
+
+
 def setup_logging() -> None:
     """Create RotatingFileHandlers and attach them, plus the console handler, to the
     "backend" and "peach" parent loggers, once.

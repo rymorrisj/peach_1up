@@ -300,7 +300,7 @@ class TestGameDeleteGuard:
         # The 409 fired before the service consumed the token, so the same
         # token works for the confirmed retry.
         resp, _ = _delete_game(client, game.id, token=token, confirm=True)
-        assert resp.status_code == 204, resp.text
+        assert resp.status_code == 200, resp.text
         db.expire_all()
         assert db.get(GameItemBundle, game.id) is None
         assert _link_count(db) == 0
@@ -312,7 +312,7 @@ class TestGameDeleteGuard:
         _link(db, "media_item_bundle", bundle.id, e, m)
 
         resp, _ = _delete_game(client, e.id)
-        assert resp.status_code == 204, resp.text
+        assert resp.status_code == 200, resp.text
 
     def test_fallback_to_stricter_own_rating_needs_no_confirm(self, client, mem_db_session):
         db = mem_db_session
@@ -321,11 +321,11 @@ class TestGameDeleteGuard:
         _link(db, "media_item_bundle", bundle.id, game)
 
         resp, _ = _delete_game(client, game.id)
-        assert resp.status_code == 204, resp.text
+        assert resp.status_code == 200, resp.text
 
     def test_game_with_no_links_needs_no_confirm(self, client, mem_db_session):
         resp, _ = _delete_game(client, _game(mem_db_session, "solo", "M").id)
-        assert resp.status_code == 204, resp.text
+        assert resp.status_code == 200, resp.text
 
 
 # ---------------------------------------------------------------------------

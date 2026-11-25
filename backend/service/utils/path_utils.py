@@ -253,6 +253,11 @@ def library_root() -> Path:
     return Path(get_settings().get_env_var("LIBRARY_PATH")).resolve()
 
 
+def is_link(path: Path) -> bool:
+    """True for a symlink or a Windows junction, which sweeps must never follow."""
+    return path.is_symlink() or path.is_junction()
+
+
 def media_root() -> Path:
     """Return MEDIA_PATH resolved, the root every Media upload lands under.
 

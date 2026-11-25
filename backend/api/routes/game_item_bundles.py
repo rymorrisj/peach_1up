@@ -165,7 +165,7 @@ def import_from_path(
     request: Request,
     background_tasks: BackgroundTasks = BackgroundTasks(),
     db: Session = Depends(get_db),
-    _: UserItem = require_permission("can_manage_game"),
+    active_user: UserItem = require_permission("can_manage_game"),
 ):
     """Import a file or folder already on the server's filesystem, the same
     kind of real, absolute path GET /api/v1/filesystem/browse resolves, into
@@ -227,7 +227,7 @@ def import_from_path(
     # upload, no inline/background size split. _ItemAlreadyExists/_SlugCollision
     # are reported into the job via jobs.fail() inside import_background
     # itself, not translated into an HTTP response here.
-    job_id = jobs.create("upload", message=f'Importing "{title}"…')
+    job_id = jobs.create("upload", message=f'Importing "{title}"…', user_id=active_user.id)
     background_tasks.add_task(
         path_import.import_background,
         str(resolved),
@@ -265,13 +265,14 @@ def scan_status(_: UserItem = require_permission("can_manage_game")):
 
 
 @router.post("/game-items/scan/{job_id}/cancel")
-def cancel_scan(job_id: str, _: UserItem = require_permission("can_manage_game")):
+def cancel_scan(job_id: str, active_user: UserItem = require_permission("can_manage_game")):
     """Cooperative cancellation for an in-flight scan job. Flags the job so
     _run_scan's loop exits at its next check, then returns the updated job
     status immediately, the job itself only reaches the terminal 'cancelled'
     status once the background task actually notices and stops (poll
-    /api/v1/jobs/{job_id} to observe that transition)."""
-    job = jobs.get(job_id)
+    /api/v1/jobs/{job_id} to observe that transition). Only the scan's creator
+    or the owner may cancel, anyone else gets the 404 a missing job gets."""
+    job = jobs.get(job_id, viewer=active_user)
     if job is None:
         raise HTTPException(status_code=404, detail="Job not found.")
     if job["kind"] != "scan":
@@ -337,7 +338,7 @@ def _check_known_items_findable(db: Session) -> None:
 def trigger_scan(
     request: Request,
     background_tasks: BackgroundTasks = BackgroundTasks(),
-    _: UserItem = require_permission("can_manage_game"),
+    active_user: UserItem = require_permission("can_manage_game"),
 ):
     _enforce_rate_limit("library-scan", request, _SCAN_RATE_LIMIT, _SCAN_RATE_WINDOW_SECONDS)
     # Single lock scope covers the whole check-then-create sequence, so two
@@ -353,7 +354,7 @@ def trigger_scan(
             raise HTTPException(status_code=409, detail="A scan is already running.")
         # This route is games-only today (mounted at /api/v1/game-items/scan).
         resolved = _resolve_scan_directory("games")
-        job_id = jobs.create("scan", message="Scanning media library…")
+        job_id = jobs.create("scan", message="Scanning media library…", user_id=active_user.id)
     background_tasks.add_task(_run_scan, str(resolved), job_id)
     return {"started": True, "directory": str(resolved), "job_id": job_id}
 
@@ -460,9 +461,12 @@ def _run_scan(directory: str, job_id: str | None = None) -> None:
         finally:
             db.close()
 
-    except Exception as exc:
-        logger.error("Scan failed: %s", exc, exc_info=True)
-        error_msg = str(exc)
+    except HTTPException as exc:
+        logger.warning("Scan failed: %s", exc.detail)
+        error_msg = str(exc.detail)
+    except Exception:
+        logger.exception("Scan failed")
+        error_msg = "The scan failed. See the server log."
     finally:
         # Running/error state lives in the job itself now (core.jobs), there
         # is no separate module-global mirror left to update.
@@ -726,7 +730,7 @@ def issue_delete_token(
     return {"confirmation_token": token, "expires_in_seconds": TOKEN_TTL}
 
 
-@router.delete("/game-item-bundle/{collection_id}", status_code=204)
+@router.delete("/game-item-bundle/{collection_id}")
 def delete_game_item_bundle(
     collection_id: int,
     confirmation_token: str = Query(...),
@@ -748,10 +752,11 @@ def delete_game_item_bundle(
         confirm_rating_change=confirm_rating_change,
         action="game delete",
     )
-    removed = lib_svc.delete_library_collection(
+    removed, skipped = lib_svc.delete_library_collection(
         collection_id, confirmation_token, db, user_id=active_user.id, delete_media=delete_media
     )
     log_delete(active_user, "game_item_bundle", collection_id, removed)
+    return {"skipped_file_count": skipped}
 
 
 @router.patch("/game-item-bundle/{collection_id}/items/reorder", response_model=GameItemBundleRead)

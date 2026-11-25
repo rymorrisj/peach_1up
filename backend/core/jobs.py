@@ -14,7 +14,10 @@ from __future__ import annotations
 import threading
 import time
 import uuid
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
+
+if TYPE_CHECKING:
+    from backend.models.user import UserItem
 
 JobKind = Literal["upload", "scan", "metadata_apply"]
 JobStatus = Literal["processing", "cancelling", "done", "error", "cancelled"]
@@ -27,15 +30,18 @@ _jobs: dict[str, dict[str, Any]] = {}
 # the /api/v1/jobs routes.
 _cancel_events: dict[str, threading.Event] = {}
 
+# Creating user id, keyed by job_id. Kept out of the job dicts so it never reaches a response.
+_owners: dict[str, int] = {}
+
 # Finished (done/error/cancelled) jobs linger this long so the UI can show the
 # final state and the user can open/dismiss it, then they're swept to bound memory.
 _RETAIN_SECONDS = 3600.0
 
 
-def create(kind: JobKind, message: str = "", *, meta: dict[str, Any] | None = None) -> str:
-    """Register a new processing job and return its id. *meta* is free-form
-    per-kind detail (counts, a label, a structured error) that update()
-    merges into."""
+def create(kind: JobKind, message: str = "", *, user_id: int, meta: dict[str, Any] | None = None) -> str:
+    """Register a new processing job owned by *user_id* and return its id.
+    *meta* is free-form per-kind detail (counts, a label, a structured error)
+    that update() merges into."""
     job_id = uuid.uuid4().hex
     now = time.time()
     with _lock:
@@ -53,6 +59,7 @@ def create(kind: JobKind, message: str = "", *, meta: dict[str, Any] | None = No
             "updated_at": now,
         }
         _cancel_events[job_id] = threading.Event()
+        _owners[job_id] = user_id
     return job_id
 
 
@@ -136,18 +143,26 @@ def _finish(
         job["updated_at"] = time.time()
 
 
-def get(job_id: str) -> dict[str, Any] | None:
+def _visible_locked(job_id: str, viewer: UserItem | None) -> bool:
+    """*viewer* created the job or is the owner. None is an internal unfiltered read."""
+    return viewer is None or viewer.is_owner or _owners.get(job_id) == viewer.id
+
+
+def get(job_id: str, viewer: UserItem | None = None) -> dict[str, Any] | None:
+    """The job, or None when it is missing, expired or not visible to *viewer*
+    (the three cases are indistinguishable)."""
     with _lock:
         job = _jobs.get(job_id)
-        return dict(job) if job else None
+        return dict(job) if job and _visible_locked(job_id, viewer) else None
 
 
-def list_recent() -> list[dict[str, Any]]:
-    """Active jobs plus recently-finished ones, oldest first."""
+def list_recent(viewer: UserItem | None = None) -> list[dict[str, Any]]:
+    """Active jobs plus recently-finished ones visible to *viewer*, oldest first."""
     now = time.time()
     with _lock:
         _sweep_locked(now)
-        return [dict(j) for j in sorted(_jobs.values(), key=lambda j: j["created_at"])]
+        ordered = sorted(_jobs.values(), key=lambda j: j["created_at"])
+        return [dict(j) for j in ordered if _visible_locked(j["id"], viewer)]
 
 
 def _sweep_locked(now: float) -> None:
@@ -155,3 +170,4 @@ def _sweep_locked(now: float) -> None:
     for jid in stale:
         _jobs.pop(jid, None)
         _cancel_events.pop(jid, None)
+        _owners.pop(jid, None)

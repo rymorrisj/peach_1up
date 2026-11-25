@@ -44,13 +44,14 @@ _STATES = {
 }
 
 
-def start(plan: "ApplyPlan", background_tasks: BackgroundTasks) -> str:
-    """Create the job for *plan* and schedule it, handing it the plan's
-    locks. If that fails the locks are released here instead."""
+def start(plan: "ApplyPlan", background_tasks: BackgroundTasks, user_id: int) -> str:
+    """Create the job for *plan* owned by *user_id* and schedule it, handing it
+    the plan's locks. If that fails the locks are released here instead."""
     try:
         job_id = jobs.create(
             JOB_KIND,
             message="Applying fetched images",
+            user_id=user_id,
             meta={"done": 0, "total": len(plan.assets), "label": None, "started": False, "error": None},
         )
         background_tasks.add_task(run_job, plan, job_id)

@@ -28,14 +28,13 @@ registry's allowed_kinds before a session is even created.
 
 from __future__ import annotations
 
-import shutil
 from pathlib import Path
 
 from sqlalchemy.orm import Session
 
 from backend.core import jobs
-from backend.core.logger import get_logger
 from backend.service.uploads import core as cu
+
 from backend.service.uploads.registry import UploadDomain, register_domain
 from backend.service.utils.media_extensions import (
     ARCHIVE_EXTENSIONS,
@@ -44,8 +43,6 @@ from backend.service.utils.media_extensions import (
     media_extension,
     media_kind_for_extension,
 )
-
-logger = get_logger(__name__)
 
 
 def check_manifest(names: list[str], media_kind: str | None) -> None:
@@ -75,7 +72,7 @@ def finalize_reassembled(reasm: cu.ReassembledUpload, db: Session) -> dict:
     """
     from backend.models.media import MediaItem, MediaItemBundle, unique_media_slug
 
-    try:
+    with cu.discard_on_failure(reasm, db):
         if len(reasm.paths) != 1:
             raise ValueError(f"A media upload holds exactly one file, got {len(reasm.paths)}.")
         path = reasm.paths[0]
@@ -110,10 +107,6 @@ def finalize_reassembled(reasm: cu.ReassembledUpload, db: Session) -> dict:
         db.flush()
         bundle_id, item_id = bundle.id, item.id
         db.commit()
-    except Exception:
-        db.rollback()
-        shutil.rmtree(reasm.dest_dir, ignore_errors=True)
-        raise
     return {
         "result_type": "media_upload",
         "id": bundle_id,
@@ -126,22 +119,14 @@ def finalize_reassembled(reasm: cu.ReassembledUpload, db: Session) -> dict:
 
 
 def finalize_background(upload_id: str, media_root: str, job_id: str) -> None:
-    """BackgroundTask entry: own DB session, report to core.jobs, never raise."""
-    from backend.core.database import get_engine
+    """BackgroundTask entry (see cu.run_job), job messages are fixed."""
 
-    db = Session(get_engine())
-    try:
+    def work(db: Session) -> dict:
         jobs.update(job_id, progress=0.0, message="Reassembling upload…")
         reasm = cu.reassemble(upload_id, Path(media_root), job_id=job_id)
-        result = finalize_reassembled(reasm, db)
-        jobs.complete(job_id, result=result, message=f'Added "{result.get("title", "upload")}".')
-    except Exception as exc:  # noqa: BLE001, background tasks must not propagate
-        logger.exception("Background media upload finalize failed: upload_id=%s", upload_id)
-        db.rollback()
-        cu.abort(upload_id)
-        jobs.fail(job_id, str(exc))
-    finally:
-        db.close()
+        return finalize_reassembled(reasm, db)
+
+    cu.run_job(job_id, "media upload", work, upload_id=upload_id)
 
 
 def _root() -> Path:

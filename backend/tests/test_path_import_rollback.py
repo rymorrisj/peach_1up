@@ -196,7 +196,7 @@ class TestImportBackgroundInPlaceRouting:
 
         monkeypatch.setattr(path_import, "stage_from_source", _stage_should_not_be_called)
 
-        job_id = jobs_mod.create("upload")
+        job_id = jobs_mod.create("upload", user_id=1)
 
         path_import.import_background(str(src_dir), "Doom", str(root), job_id, delete_original=False)
 
@@ -204,10 +204,9 @@ class TestImportBackgroundInPlaceRouting:
         assert job["status"] == "done"
         assert list(games_root.iterdir()) == [src_dir]
 
-    def test_duplicate_import_fails_the_job_with_a_named_message(self, tmp_path, monkeypatch):
-        """_ItemAlreadyExists carries no message of its own, so str(exc) is
-        empty and jobs.fail() used to write a blank one, leaving the Activity
-        panel showing a bare status word. The title must appear instead."""
+    def test_duplicate_import_fails_the_job_without_naming_the_existing_title(self, tmp_path, monkeypatch):
+        """The colliding game can be one the caller may not see, so the job
+        message is the fixed one the upload path uses and never its title."""
         from sqlalchemy.pool import StaticPool
         from sqlmodel import create_engine
         from backend.service.games import path_import
@@ -227,17 +226,18 @@ class TestImportBackgroundInPlaceRouting:
         src_dir = games_root / "doom"
         src_dir.mkdir()
 
-        existing = SimpleNamespace(id=1, title="Doom")
+        existing = SimpleNamespace(id=1, title="Hidden Existing Title")
 
         def _raise_already_exists(source, title, db):
             raise path_import.lib_svc._ItemAlreadyExists(existing)
 
         monkeypatch.setattr(path_import.lib_svc, "_ingest_media_entry", _raise_already_exists)
 
-        job_id = jobs_mod.create("upload")
+        job_id = jobs_mod.create("upload", user_id=1)
 
         path_import.import_background(str(src_dir), "Doom", str(root), job_id, delete_original=False)
 
         job = jobs_mod.get(job_id)
         assert job["status"] == "error"
-        assert job["error"] == '"Doom" is already in the library.'
+        assert job["error"] == "This upload's content is already in the library."
+        assert "Hidden" not in job["error"]
