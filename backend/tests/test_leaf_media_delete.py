@@ -310,6 +310,20 @@ class TestPreviewCountsHideInvisibleRows:
         hidden_game = _game(db, "hidden-game", file_path=roots["games"] / "b.iso", cover=shot)
         _app(db, "seen-app", file_path=roots["apps"] / "a.exe", cover=shot)
         hidden_app = _app(db, "hidden-app", file_path=roots["apps"] / "b.exe", cover=shot)
+        for slug in ("seen-media", "hidden-media"):
+            other = MediaItemBundle(title=slug, media_kind="image", slug=slug, cover_art_path=str(shot))
+            db.add(other)
+            db.flush()
+            db.add(
+                MediaItem(
+                    title=slug,
+                    media_kind="image",
+                    file_path=f"/media/{slug}.jpg",
+                    cover_art_path=str(shot),
+                    media_item_bundle_id=other.id,
+                )
+            )
+        db.add(MediaRestriction(user_item_id=2, media_item_bundle_id=other.id))
         db.add(MediaRestriction(user_item_id=2, game_item_bundle_id=hidden_game.id))
         db.add(MediaRestriction(user_item_id=2, app_item_bundle_id=hidden_app.id))
         db.commit()
@@ -319,8 +333,8 @@ class TestPreviewCountsHideInvisibleRows:
         seen = delete_preview(db, viewer=viewer, bundle=art)
         everything = delete_preview(db, viewer=owner, bundle=art)
 
-        assert (seen.game_cover_count, seen.app_cover_count) == (1, 1)
-        assert (everything.game_cover_count, everything.app_cover_count) == (2, 2)
+        assert (seen.game_cover_count, seen.app_cover_count, seen.media_cover_count) == (1, 1, 2)
+        assert (everything.game_cover_count, everything.app_cover_count, everything.media_cover_count) == (2, 2, 4)
 
         delete_media_entity(db, bundle=art, delete_files=True)
         db.expire_all()

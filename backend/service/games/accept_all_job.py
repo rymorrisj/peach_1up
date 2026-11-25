@@ -123,7 +123,8 @@ def classify_error(exc: BaseException, provider: str) -> tuple[str, str]:
 
     Codes: cancelled, provider_error, network_error, asset_rejected,
     time_budget_exceeded, disk_full, permission_error, storage_error,
-    conflict, cover_rejected, game_not_found, apply_failed, internal_error.
+    conflict, cover_rejected, lock_lost, game_not_found, apply_failed,
+    internal_error.
     """
     if isinstance(exc, media_link.ApplyFailure):
         return exc.code, exc.message

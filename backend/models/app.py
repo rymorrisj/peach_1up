@@ -1,5 +1,4 @@
 from datetime import datetime
-from pathlib import Path
 from typing import TYPE_CHECKING, Optional
 
 from pydantic import model_validator
@@ -9,7 +8,7 @@ from sqlmodel import Field, Relationship, SQLModel
 
 from backend.constants import PC_PLATFORMS
 from backend.constants_generated import PlatformValue, FileType
-from backend.models.media import LinkedEntityRef
+from backend.models.media import LinkedEntityRef, _compute_media_url
 from backend.models.tag import TagRead, get_tags_for_entities, get_tags_for_entity
 
 if TYPE_CHECKING:
@@ -79,24 +78,7 @@ class AppItemRead(SQLModel):
 
     @model_validator(mode="after")
     def _compute_cover_art_url(self) -> "AppItemRead":
-        # Same pattern as GameItemRead._compute_cover_art_url.
-        if not self.cover_art_path:
-            return self
-        from backend.service.utils.path_utils import is_untrusted_remote_path
-
-        # MED-10 read side: no resolve()/exists() on a stored UNC or device path.
-        if is_untrusted_remote_path(self.cover_art_path):
-            return self
-        try:
-            from backend.service.utils import settings as _s
-
-            lib_root = Path(_s.get("LIBRARY_PATH"))
-            resolved = Path(self.cover_art_path).resolve()
-            rel = resolved.relative_to(lib_root.resolve())
-            if resolved.exists():
-                self.cover_art_url = "/media/" + rel.as_posix()
-        except ValueError:
-            pass
+        self.cover_art_url = _compute_media_url(self.cover_art_path)
         return self
 
 

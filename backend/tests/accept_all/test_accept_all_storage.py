@@ -499,10 +499,10 @@ class TestGameCover:
         import backend.service.games.cover_from_media as cover_mod
         from backend.service.games.media_link import ApplyFailure
 
-        def _outside(resolved, raw):
-            raise HTTPException(status_code=422, detail="cover_art_path must be inside the library folder")
+        def _outside(raw, root):
+            raise HTTPException(status_code=422, detail="This file cannot be used as cover art.")
 
-        monkeypatch.setattr(cover_mod, "require_cover_in_library", _outside)
+        monkeypatch.setattr(cover_mod, "require_cover_file", _outside)
         game, leaves = _game_with_discs(db)
 
         with pytest.raises(ApplyFailure) as exc_info:
@@ -609,6 +609,36 @@ class TestStaleLock:
         run_apply(plan, db, progress=_second_apply_while_running)
 
         assert refused and set(refused) == {409}
+        assert media_link_mod._running_applies == {}
+
+    def test_a_late_job_whose_lock_was_taken_over_aborts_and_leaves_it_alone(self, db, env):
+        from fastapi import HTTPException
+
+        import backend.service.games.media_link as media_link_mod
+        from backend.service.games.media_link import LOCK_STALE_SECONDS, ApplyFailure, prepare_apply, run_apply
+
+        game = _game(db)
+        late = prepare_apply(game.id, _assets(_url(0)), db)
+        late.acquired_at = time.monotonic() - LOCK_STALE_SECONDS - 1
+        media_link_mod._running_applies[("game", game.id)] = late.acquired_at
+        current = prepare_apply(game.id, _assets(_url(1)), db)
+
+        with pytest.raises(ApplyFailure) as exc_info:
+            run_apply(late, db)
+
+        assert exc_info.value.code == "lock_lost"
+        assert env.fetched == []
+        assert _counts(db) == (0, 0, 0)
+        assert media_link_mod._running_applies == {("game", game.id): current.acquired_at}
+        with pytest.raises(HTTPException) as busy:
+            prepare_apply(game.id, _assets(_url(2)), db)
+        assert busy.value.status_code == 409
+
+        # The other apply having finished does not let the late one run either.
+        run_apply(current, db)
+        with pytest.raises(ApplyFailure):
+            run_apply(late, db)
+        assert env.fetched == [_url(1)]
         assert media_link_mod._running_applies == {}
 
     def test_a_fresh_lock_still_blocks(self, db, env, monkeypatch):

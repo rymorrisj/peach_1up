@@ -618,30 +618,61 @@ class TestMediaCoverArtPathValidation:
 
         for raw in _hostile_cover_paths(media_root, outside):
             resp = self._create_item(c, cover_art_path=raw)
-            assert resp.status_code == 400, (raw, resp.text)
+            assert resp.status_code == 422, (raw, resp.text)
         assert db.query(MediaItem).count() == 0
         assert db.query(MediaItemBundle).count() == 0
 
-    def test_item_create_unc_cover_detail_names_unc(self, media_env):
-        c, *_ = media_env
-
-        resp = self._create_item(c, cover_art_path="\\\\attacker\\share\\cover.png")
-
-        assert resp.status_code == 400
-        assert "UNC" in resp.json()["detail"]
-
-    def test_cover_errors_never_echo_the_path_and_ignore_whether_it_exists(self, media_env):
+    def test_every_rejected_cover_gets_the_same_422_that_never_echoes_the_path(self, media_env):
         c, _, media_root, _, outside = media_env
-        missing_outside = outside.parent / "nope.png"
+        paths = [*_hostile_cover_paths(media_root, outside), str(outside.parent / "nope.png")]
 
-        a = self._create_item(c, cover_art_path=str(outside))
-        b = self._create_item(c, cover_art_path=str(missing_outside))
-        gone = self._create_item(c, cover_art_path=str(media_root / "doom" / "missing.png"))
+        responses = [self._create_item(c, cover_art_path=raw) for raw in paths]
 
-        assert a.status_code == b.status_code == gone.status_code == 400
-        assert a.json() == b.json()
-        assert gone.json()["detail"] == "cover_art_path does not exist."
-        assert str(media_root) not in gone.text and str(outside.parent) not in a.text
+        assert {(r.status_code, r.text) for r in responses} == {
+            (422, '{"detail":"This file cannot be used as cover art."}')
+        }
+
+    def test_a_hidden_items_image_answers_like_a_missing_one(self, media_env):
+        from backend.core.dependencies import get_active_user
+        from backend.models.media import MediaItem, MediaItemBundle
+        from backend.models.media_restriction import MediaRestriction
+
+        c, db, media_root, cover, _ = media_env
+        hidden = _media_bundle(db, "Hidden", [cover.resolve()])
+        seen = _media_bundle(db, "Seen", [media_root / "doom" / "seen.png"])
+        db.add(MediaRestriction(user_item_id=3, media_item_bundle_id=hidden.id))
+        db.commit()
+        c.app.dependency_overrides[get_active_user] = _media_only_user
+        missing = media_root / "doom" / "missing.png"
+
+        attempts = [
+            c.patch(f"/api/v1/media-item-bundle/{seen.id}", json={"cover_art_path": str(raw)})
+            for raw in (cover, missing)
+        ]
+        attempts += [self._create_item(c, cover_art_path=str(raw)) for raw in (cover, missing)]
+
+        assert {(r.status_code, r.text) for r in attempts} == {
+            (422, '{"detail":"This file cannot be used as cover art."}')
+        }
+        # Nor may a new item claim the hidden file, which would expose it on /media.
+        claim = c.post("/api/v1/media-items", json={"title": "Claim", "media_kind": "image", "file_path": str(cover)})
+        assert claim.status_code == 422, claim.text
+        assert str(cover) not in claim.text
+        assert db.query(MediaItem).count() == 2
+        assert db.query(MediaItemBundle).count() == 2
+        db.refresh(seen)
+        assert seen.cover_art_path is None
+
+    def test_a_manager_may_use_a_file_of_a_visible_item(self, media_env):
+        from backend.core.dependencies import get_active_user
+
+        c, db, _, cover, _ = media_env
+        seen = _media_bundle(db, "Seen", [cover.resolve()])
+        c.app.dependency_overrides[get_active_user] = _media_only_user
+
+        resp = c.patch(f"/api/v1/media-item-bundle/{seen.id}", json={"cover_art_path": str(cover)})
+
+        assert resp.status_code == 200, resp.text
 
     def test_item_patch_rejects_hostile_cover_paths_and_leaves_row_unchanged(self, media_env):
         c, db, media_root, cover, outside = media_env
@@ -649,7 +680,7 @@ class TestMediaCoverArtPathValidation:
 
         for raw in _hostile_cover_paths(media_root, outside):
             resp = c.patch(f"/api/v1/media-item/{item_id}", json={"cover_art_path": raw})
-            assert resp.status_code == 400, (raw, resp.text)
+            assert resp.status_code == 422, (raw, resp.text)
 
         assert c.get(f"/api/v1/media-item/{item_id}").json()["cover_art_path"] == str(cover.resolve())
 
@@ -696,7 +727,7 @@ class TestMediaCoverArtPathValidation:
                 "/api/v1/media-item-bundles",
                 json={"title": "Bad Art", "media_kind": "image", "cover_art_path": raw},
             )
-            assert resp.status_code == 400, (raw, resp.text)
+            assert resp.status_code == 422, (raw, resp.text)
         assert db.query(MediaItemBundle).count() == 1
 
     def test_bundle_patch_valid_hostile_and_clear(self, media_env):
@@ -708,7 +739,7 @@ class TestMediaCoverArtPathValidation:
 
         for raw in _hostile_cover_paths(media_root, outside):
             resp = c.patch(f"/api/v1/media-item-bundle/{bundle_id}", json={"cover_art_path": raw})
-            assert resp.status_code == 400, (raw, resp.text)
+            assert resp.status_code == 422, (raw, resp.text)
 
         resp = c.patch(f"/api/v1/media-item-bundle/{bundle_id}", json={"cover_art_path": str(cover)})
         assert resp.status_code == 200, resp.text
@@ -747,7 +778,7 @@ class TestMediaItemFilePathValidation:
         assert resp.status_code == 201, resp.text
         assert resp.json()["file_path"] == str((media_root / "doom" / "track.mp3").resolve())
 
-    def test_hostile_paths_are_400_and_create_nothing(self, media_env):
+    def test_hostile_paths_are_one_422_and_create_nothing(self, media_env):
         c, db, media_root, _, _ = media_env
         from backend.models.media import MediaItem, MediaItemBundle
 
@@ -762,26 +793,10 @@ class TestMediaItemFilePathValidation:
         ]
         for raw in hostile:
             resp = self._create(c, raw)
-            assert resp.status_code == 400, (raw, resp.text)
+            assert resp.status_code == 422, (raw, resp.text)
+            assert resp.json()["detail"] == "file_path must be inside the media library (MEDIA_PATH)."
         assert db.query(MediaItem).count() == 0
         assert db.query(MediaItemBundle).count() == 0
-
-    def test_unc_detail_names_unc(self, media_env):
-        c, *_ = media_env
-
-        resp = self._create(c, "\\\\attacker\\share\\track.mp3")
-
-        assert resp.status_code == 400
-        assert "UNC" in resp.json()["detail"]
-        assert resp.json()["detail"].startswith("file_path")
-
-    def test_outside_detail_names_media_path(self, media_env):
-        c, _, media_root, _, _ = media_env
-
-        resp = self._create(c, str(media_root.parent / "outside.mp3"))
-
-        assert resp.status_code == 400
-        assert "MEDIA_PATH" in resp.json()["detail"]
 
     def test_media_path_unset_is_503(self, client, monkeypatch):
         import backend.core.settings as core_settings
@@ -1144,7 +1159,7 @@ class TestApplyCoverArtToGamesTransaction:
         db.expire_all()
         assert all(db.get(type(d), d.id).cover_art_path == str(art.resolve()) for d in discs)
 
-    def test_a_missing_file_is_400_and_the_path_is_not_echoed(self, media_env):
+    def test_a_missing_file_and_a_foreign_path_get_the_same_422(self, media_env):
         from backend.models.media import make_entity_link
 
         c, db, media_root, _, _ = media_env
@@ -1154,13 +1169,14 @@ class TestApplyCoverArtToGamesTransaction:
         db.add(make_entity_link("media_item_bundle", bundle.id, "game_item_bundle", game.id))
         db.commit()
 
-        resp = c.post(
-            f"/api/v1/media-item-bundle/{bundle.id}/apply-cover-art-to-linked-games",
-            json={"file_path": str(gone)},
-        )
+        for path in (gone, media_root / "doom" / "cover.png", media_root / "doom" / "nope.png"):
+            resp = c.post(
+                f"/api/v1/media-item-bundle/{bundle.id}/apply-cover-art-to-linked-games",
+                json={"file_path": str(path)},
+            )
 
-        assert resp.status_code == 400, resp.text
-        assert resp.json()["detail"] == "cover_art_path does not exist."
+            assert resp.status_code == 422, resp.text
+            assert resp.json()["detail"] == "This file cannot be used as cover art."
 
     def test_failure_on_the_second_game_leaves_the_first_unchanged(self, media_env, monkeypatch):
         from backend.models.game import GameItemBundle

@@ -45,9 +45,10 @@ from backend.service.media.delete import (
     scope_ids,
     should_delete_media,
 )
+from backend.service.media.file_access import checked_cover_path, cover_rejected, file_hidden_from
 from backend.service.media.rating_change_guard import item_move_effects, require_rating_change_confirmation
-from backend.service.utils.media_extensions import INLINE_IMAGE_TYPES, check_media_extension
-from backend.service.utils.path_utils import media_root, normalise_path
+from backend.service.utils.media_extensions import check_media_extension
+from backend.service.utils.path_utils import is_within_roots, library_root, media_root, normalise_path
 from backend.service.utils.sort_utils import apply_bundle_sort
 
 router = APIRouter(prefix="/api/v1", tags=["media"])
@@ -63,58 +64,26 @@ def _media_root() -> Path:
         raise HTTPException(status_code=503, detail="MEDIA_PATH is not configured.")
 
 
-def _confined_to_media_root(raw: str, field: str) -> Path:
-    """Canonicalise a client-supplied path with normalise_path (no null
-    byte, UNC, device or drive-relative form) and confine it to MEDIA_PATH.
-    The one confinement rule behind cover_art_path and file_path.
+def _validated_media_file_path(raw: str, viewer: UserItem, db: Session) -> str:
+    """Canonical MediaItem.file_path, confined to MEDIA_PATH. Runs on item
+    create, the only route that writes this column from request input
+    (MediaItemUpdate has no file_path). Existence is not checked: the
+    upload routes stage the file first and return this path. A file hidden
+    from *viewer* is refused, or the new row would make it visible.
 
     Raises:
-        HTTPException: 400 on any rejection (logged), 503 if MEDIA_PATH is
+        HTTPException: the same 422 on any rejection, 503 if MEDIA_PATH is
             not configured.
     """
     root = _media_root()
     try:
         resolved = normalise_path(raw)
-    except ValueError as exc:
-        logger.warning("Rejected media %s %r: %s", field, raw, exc)
-        raise HTTPException(status_code=400, detail=f"{field}: {exc}")
-    if not resolved.is_relative_to(root):
-        logger.warning("Rejected media %s %r: resolves outside MEDIA_PATH (%s)", field, raw, resolved)
-        raise HTTPException(status_code=400, detail=f"{field} must be inside the media library (MEDIA_PATH).")
-    return resolved
-
-
-def _validated_media_file_path(raw: str) -> str:
-    """Canonical MediaItem.file_path, confined to MEDIA_PATH. Runs on item
-    create, the only route that writes this column from request input
-    (MediaItemUpdate has no file_path). Existence is not checked: the
-    upload routes stage the file first and return this path."""
-    return str(_confined_to_media_root(raw, "file_path"))
-
-
-def _validated_cover_art_path(raw: Optional[str]) -> Optional[str]:
-    """Canonicalise a client-supplied cover_art_path and confine it to
-    MEDIA_PATH (MED-3). Runs on item and bundle create and PATCH, the only
-    routes that write this column from request input.
-
-    None or blank clears the cover. Anything else must normalise cleanly
-    (no null byte, UNC, device or drive-relative form), resolve inside
-    MEDIA_PATH, be an existing file, and be an inline-servable image, since
-    it is only ever rendered as an <img> from /media.
-
-    Raises:
-        HTTPException: 400 on any rejection (logged), 503 if MEDIA_PATH is
-            not configured.
-    """
-    if raw is None or not raw.strip():
-        return None
-    resolved = _confined_to_media_root(raw, "cover_art_path")
-    if resolved.suffix.lower() not in INLINE_IMAGE_TYPES:
-        raise HTTPException(status_code=400, detail="cover_art_path must be a png, jpg, gif, webp, bmp or avif image.")
-    if not resolved.is_file():
-        logger.warning("Rejected media cover_art_path %r: not an existing file", raw)
-        raise HTTPException(status_code=400, detail="cover_art_path does not exist.")
-    return str(resolved)
+        if is_within_roots(resolved, [root]) and not file_hidden_from(resolved, viewer, db):
+            return str(resolved)
+    except ValueError:
+        pass
+    logger.warning("Rejected media file_path %r", raw)
+    raise HTTPException(status_code=422, detail="file_path must be inside the media library (MEDIA_PATH).")
 
 
 # ---------------------------------------------------------------------------
@@ -156,8 +125,8 @@ def create_media_item(
         check_media_extension(body.file_path, body.media_kind)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
-    cover_art_path = _validated_cover_art_path(body.cover_art_path)
-    file_path = _validated_media_file_path(body.file_path)
+    cover_art_path = checked_cover_path(body.cover_art_path, _media_root, active_user, db)
+    file_path = _validated_media_file_path(body.file_path, active_user, db)
     item_slug = unique_media_slug(body.title, db)
 
     bundle_id = body.media_item_bundle_id
@@ -222,7 +191,7 @@ def update_media_item(
             action="media item move",
         )
     if "cover_art_path" in fields:
-        fields["cover_art_path"] = _validated_cover_art_path(fields["cover_art_path"])
+        fields["cover_art_path"] = checked_cover_path(fields["cover_art_path"], _media_root, active_user, db)
     for key, value in fields.items():
         setattr(item, key, value)
     db.add(item)
@@ -318,7 +287,7 @@ def create_media_item_bundle(
     # null to rated needs no confirmation. Same normaliser as games.
     collection = MediaItemBundle(
         **body.model_dump(exclude={"cover_art_path", "content_rating"}),
-        cover_art_path=_validated_cover_art_path(body.cover_art_path),
+        cover_art_path=checked_cover_path(body.cover_art_path, _media_root, active_user, db),
         content_rating=normalize_content_rating(body.content_rating),
         slug=unique_media_slug(body.title, db),
     )
@@ -379,7 +348,7 @@ def update_media_item_bundle(
     collection = get_filtered_media_item_bundle(collection_id, active_user, db)
     fields = body.model_dump(exclude_unset=True)
     if "cover_art_path" in fields:
-        fields["cover_art_path"] = _validated_cover_art_path(fields["cover_art_path"])
+        fields["cover_art_path"] = checked_cover_path(fields["cover_art_path"], _media_root, active_user, db)
     if "content_rating" in fields:
         fields["content_rating"] = checked_media_rating_change(
             collection,
@@ -425,10 +394,11 @@ def apply_cover_art_to_linked_games(
     """
     collection = get_filtered_media_item_bundle(collection_id, active_user, db)
     if not any(item.file_path == body.file_path for item in collection.items):
-        raise HTTPException(status_code=422, detail="file_path does not belong to this media item.")
+        raise cover_rejected(body.file_path)
+    cover_path = checked_cover_path(body.file_path, library_root, active_user, db)
 
     from backend.models.game import GameItemBundle
-    from backend.service.games.leaf_covers import effective_display_leaf, require_cover_in_library
+    from backend.service.games.leaf_covers import effective_display_leaf
 
     linked_game_ids = [
         ref.entity_id
@@ -438,18 +408,7 @@ def apply_cover_art_to_linked_games(
     if not linked_game_ids:
         raise HTTPException(status_code=404, detail="This media item has no linked games.")
 
-    # Same normalise and existence check update_library_leaf applies to
-    # cover_art_path, done once; then every game in one commit (MED-18).
-    try:
-        cover_path = normalise_path(body.file_path)
-    except ValueError as exc:
-        logger.warning("Rejected cover_art_path %r: %s", body.file_path, exc)
-        raise HTTPException(status_code=400, detail="cover_art_path is not a valid path.") from None
-    require_cover_in_library(cover_path, body.file_path)
-    if not cover_path.exists():
-        logger.warning("Rejected cover_art_path %r: does not exist", body.file_path)
-        raise HTTPException(status_code=400, detail="cover_art_path does not exist.")
-
+    # Every game in one commit (MED-18).
     updated: list[int] = []
     try:
         for game_id in linked_game_ids:
@@ -457,7 +416,7 @@ def apply_cover_art_to_linked_games(
             leaf = effective_display_leaf(bundle) if bundle else None
             if leaf is None:
                 continue
-            leaf.cover_art_path = str(cover_path)
+            leaf.cover_art_path = cover_path
             updated.append(game_id)
         db.commit()
     except BaseException:

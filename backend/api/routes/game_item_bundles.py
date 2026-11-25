@@ -253,9 +253,10 @@ def _latest_scan_job() -> dict | None:
 
 
 @router.get("/game-items/scan/status", response_model=ScanStatus)
-def scan_status(_: UserItem = require_permission("can_manage_game")):
+def scan_status(active_user: UserItem = require_permission("can_manage_game")):
+    # Only the scan's creator or the owner sees it, everyone else reads as idle.
     job = _latest_scan_job()
-    if job is None:
+    if job is None or jobs.get(job["id"], viewer=active_user) is None:
         return {"running": False, "job_id": None, "error": None}
     return {
         "running": job["status"] in ("processing", "cancelling"),
@@ -783,7 +784,7 @@ def update_game_item(
     active_user: UserItem = require_permission("can_manage_game"),
 ):
     get_filtered_game_item_bundle(collection_id, active_user, db)
-    return GameItemRead.model_validate(lib_svc.update_library_leaf(collection_id, leaf_id, body, db))
+    return GameItemRead.model_validate(lib_svc.update_library_leaf(collection_id, leaf_id, body, active_user, db))
 
 
 @router.get("/game-item-bundle/{collection_id}/cover-candidates", response_model=list[GameCoverCandidate])

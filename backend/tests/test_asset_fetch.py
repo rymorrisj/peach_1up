@@ -574,6 +574,22 @@ def _fetch_to_temp(monkeypatch, mock_httpx2, staging_dir, url=_TGDB_URL, **kwarg
     return asset_fetch_mod.fetch_image_to_temp(url, staging_dir, **kwargs)
 
 
+class TestBlankLibraryPath:
+    @pytest.mark.parametrize("value", [None, "", "   "])
+    def test_fails_with_a_fixed_503_before_any_request_or_write(self, tmp_path, monkeypatch, value):
+        import backend.service.utils.settings as settings_mod
+
+        monkeypatch.setattr(settings_mod, "get", lambda key, default=None: value)
+        monkeypatch.chdir(tmp_path)
+        mock_httpx2 = _make_mock_httpx2(body_chunks=[_JPEG])
+
+        exc = _expect_status(503, _fetch_to_temp, monkeypatch, mock_httpx2, tmp_path / "staging")
+
+        assert exc.detail == "LIBRARY_PATH is not configured."
+        assert _requested_urls(mock_httpx2) == []
+        assert list(tmp_path.iterdir()) == []
+
+
 class TestStreamedTempFetch:
     def test_body_lands_in_a_temp_file_inside_staging(self, tmp_lib, monkeypatch):
         staging = tmp_lib / "staging"

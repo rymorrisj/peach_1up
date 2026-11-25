@@ -13,6 +13,7 @@ from backend.models.app import (
     derive_is_pc,
 )
 from backend.models.environment import EnvironmentItem
+from backend.models.user import UserItem
 from backend.service.games.items import validate_leaf_paths
 from backend.service.media.delete import should_delete_media
 from backend.service.media.file_cleanup import leaf_media_targets, remove_leaf_media
@@ -146,12 +147,12 @@ def update_app_item_bundle(collection_id: int, body: AppItemBundleUpdate, db: Se
     return collection
 
 
-def update_app_leaf(collection_id: int, leaf_id: int, body: AppItemUpdate, db: Session) -> AppItem:
+def update_app_leaf(collection_id: int, leaf_id: int, body: AppItemUpdate, viewer: UserItem, db: Session) -> AppItem:
     leaf = db.get(AppItem, leaf_id)
     if not leaf or leaf.app_item_bundle_id != collection_id:
         raise HTTPException(status_code=404, detail="App item not found.")
     fields = body.model_dump(exclude_unset=True)
-    validate_leaf_paths(fields, _in_permitted_roots)
+    validate_leaf_paths(fields, _in_permitted_roots, viewer, db)
     for key, value in fields.items():
         setattr(leaf, key, value)
     db.commit()

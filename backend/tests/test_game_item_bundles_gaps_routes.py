@@ -138,6 +138,28 @@ class TestScanStatusAndCancel:
         assert resp.status_code == 200, resp.text
         assert resp.json() == {"running": False, "job_id": None, "error": None}
 
+    @pytest.mark.parametrize("failed", [False, True])
+    def test_scan_status_is_for_its_creator_and_the_owner_only(self, http_client, monkeypatch, failed):
+        from backend.core import jobs
+
+        monkeypatch.setattr(jobs, "_jobs", {})
+        c, db, app = http_client
+        creator = _make_user(db, can_manage_game=True)
+        other = _make_user(db, can_manage_game=True)
+        owner = _make_user(db, is_owner=True)
+        job_id = jobs.create("scan", user_id=creator.id)
+        if failed:
+            jobs.fail(job_id, "Cannot find secret.iso, did you move or rename it?")
+        full = {"running": not failed, "job_id": job_id, "error": jobs.get(job_id)["error"]}
+
+        for user, expected in (
+            (creator, full),
+            (owner, full),
+            (other, {"running": False, "job_id": None, "error": None}),
+        ):
+            _set_active_user(app, user)
+            assert c.get("/api/v1/game-items/scan/status").json() == expected
+
     def test_cancel_scan_403_for_non_editor(self, http_client):
         c, db, app = http_client
         _set_active_user(app, _make_user(db, can_manage_game=False))

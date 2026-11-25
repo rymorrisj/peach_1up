@@ -16,10 +16,10 @@ from sqlalchemy import or_
 
 from backend.core.dependencies import get_filtered_media_items
 from backend.models.media import MediaItem, MediaItemRead, _linked_items_for
-from backend.service.games.leaf_covers import effective_display_leaf, require_cover_in_library
+from backend.service.games.leaf_covers import effective_display_leaf
+from backend.service.media.file_access import require_cover_file
 from backend.service.media.file_cleanup import path_keys
-from backend.service.utils.media_extensions import INLINE_IMAGE_TYPES
-from backend.service.utils.path_utils import normalise_path
+from backend.service.utils.path_utils import library_root
 
 if TYPE_CHECKING:
     from sqlalchemy.orm import Session
@@ -60,7 +60,8 @@ def current_cover_matches(game: "GameItemBundle", item: MediaItemRead) -> bool:
 
 def assign_cover_path(game: "GameItemBundle", file_path: str) -> "GameItem":
     """Point the game's effective display disc at *file_path*, without
-    committing. The file must be an image inside the library.
+    committing. The file must be an image inside the library, and the caller
+    has already checked that the user may see it.
 
     Raises:
         HTTPException: 422 if the game has no discs or the file cannot be
@@ -69,14 +70,7 @@ def assign_cover_path(game: "GameItemBundle", file_path: str) -> "GameItem":
     leaf = effective_display_leaf(game)
     if leaf is None:
         raise HTTPException(status_code=422, detail="This game has no discs.")
-    try:
-        resolved = normalise_path(file_path)
-    except ValueError:
-        raise HTTPException(status_code=422, detail="This media file cannot be used as cover art.") from None
-    require_cover_in_library(resolved, file_path)
-    if resolved.suffix.lower() not in INLINE_IMAGE_TYPES or not resolved.is_file():
-        raise HTTPException(status_code=422, detail="This media file cannot be used as cover art.")
-    leaf.cover_art_path = str(resolved)
+    leaf.cover_art_path = str(require_cover_file(file_path, library_root))
     return leaf
 
 

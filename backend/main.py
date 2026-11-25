@@ -2,7 +2,7 @@ import sys
 from pathlib import Path
 
 from backend.service.utils.media_extensions import ARCHIVE_EXTENSIONS, INLINE_IMAGE_TYPES, SERVABLE_MEDIA_EXTENSIONS
-from backend.service.utils.path_utils import resolve_under, sanitize_relative_path
+from backend.service.utils.path_utils import library_root, media_root, resolve_under, sanitize_relative_path
 
 from backend.core.settings import init_settings
 
@@ -17,10 +17,11 @@ from backend.core.logger import get_logger  # noqa: E402
 
 logger = get_logger(__name__)
 
-from fastapi import Depends, FastAPI  # noqa: E402
+from fastapi import Depends, FastAPI, HTTPException  # noqa: E402
 from fastapi.responses import FileResponse, Response  # noqa: E402
 from fastapi.requests import Request  # noqa: E402
 from fastapi.staticfiles import StaticFiles  # noqa: E402
+from sqlalchemy.orm import Session  # noqa: E402
 
 
 def resource_path(relative: str) -> Path:
@@ -40,8 +41,10 @@ from backend.api.middleware.request_logging import RequestLoggingMiddleware  # n
 from backend.api.routes import ROUTERS  # noqa: E402
 from backend.core.lifespan import lifespan  # noqa: E402
 from backend.constants_generated import APP_VERSION  # noqa: E402
+from backend.core.database import get_db  # noqa: E402
 from backend.core.dependencies import get_active_user  # noqa: E402
 from backend.models.user import UserItem  # noqa: E402
+from backend.service.media.file_access import file_visible_to  # noqa: E402
 
 app = FastAPI(
     title="Peach 1UP",
@@ -66,18 +69,20 @@ for _router in ROUTERS:
     app.include_router(_router)
 
 
-def _is_under_media_root(svc, resolved: Path) -> bool:
+def _is_under_media_root(resolved: Path) -> bool:
     try:
-        raw = svc.get_env_var("MEDIA_PATH")
-    except KeyError:
-        raw = svc.get("MEDIA_PATH", "") or ""
-    if not raw:
+        return resolved.is_relative_to(media_root())
+    except ValueError:
         return False
-    return resolved.is_relative_to(Path(raw).resolve())
 
 
 @app.get("/media/{file_path:path}", include_in_schema=False)
-async def serve_media(file_path: str, request: Request, _: UserItem = Depends(get_active_user)):
+def serve_media(
+    file_path: str,
+    request: Request,
+    db: Session = Depends(get_db),
+    active_user: UserItem = Depends(get_active_user),
+):
     from backend.core.settings import get_settings
 
     svc = get_settings()
@@ -85,27 +90,29 @@ async def serve_media(file_path: str, request: Request, _: UserItem = Depends(ge
     client_host = request.client.host if request.client else "unknown"
     if client_host not in _LOCALHOST_ORIGINS and not allow_network:
         return Response(status_code=403, content="Remote access is disabled.")
-    # Read LIBRARY_PATH fresh on every request rather than caching it at import
-    # time: it can change at runtime (e.g. the first-run wizard or Settings
-    # page call POST /api/v1/settings/library-path with no server restart),
-    # and a stale cached root here would 404 every request even though
-    # cover_art_url (computed fresh per-read in models/game.py) points at the
-    # new, correct location.
-    library_root = Path(svc.get("LIBRARY_PATH")).resolve()
+    # Read fresh on every request: LIBRARY_PATH can change at runtime, and
+    # cover_art_url (models/game.py) is computed per read against the same root.
+    try:
+        root = library_root()
+    except ValueError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from None
     # Validate the URL path's segments lexically BEFORE joining it onto the
     # root: an absolute, UNC or drive-letter component would replace
-    # library_root outright in the join, and resolving that (a \\host\share
+    # the root outright in the join, and resolving that (a \\host\share
     # UNC path) opens an SMB connection before any containment check runs
     # (MED-10). sanitize_relative_path rejects empty, ".", "..", drive and
     # "~" segments; resolve_under then re-checks containment after symlinks.
     try:
-        resolved = resolve_under(library_root, *sanitize_relative_path(file_path))
+        resolved = resolve_under(root, *sanitize_relative_path(file_path))
     except ValueError:
         return Response(status_code=404)
     ext = resolved.suffix.lower()
     if ext not in SERVABLE_MEDIA_EXTENSIONS or not resolved.is_file():
         return Response(status_code=404)
-    if ext in ARCHIVE_EXTENSIONS and not _is_under_media_root(svc, resolved):
+    if ext in ARCHIVE_EXTENSIONS and not _is_under_media_root(resolved):
+        return Response(status_code=404)
+    # Hidden, unowned and missing files answer alike.
+    if not file_visible_to(resolved, active_user, db):
         return Response(status_code=404)
     # MED-11: never let the browser second-guess the type, and only plain
     # raster images render inline from our origin. Everything else downloads.

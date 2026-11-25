@@ -170,6 +170,14 @@ class _FakeSettings:
         return self._extra.get(key, default)
 
 
+def _patch_library_path(monkeypatch, tmp_path):
+    import backend.service.utils.settings as utils_settings
+
+    monkeypatch.setattr(
+        utils_settings, "get", lambda key, default=None: str(tmp_path) if key == "LIBRARY_PATH" else default
+    )
+
+
 @pytest.fixture
 def mem_db_session():
     from sqlmodel import SQLModel, Session, create_engine
@@ -234,12 +242,11 @@ class TestSoftwareUploadRoute:
         monkeypatch.setattr(
             settings_mod,
             "get_settings",
-            # LIBRARY_PATH backs chunked-upload staging (library/tmp_chunks/,
-            # a sibling of software/, not nested inside it), set here too so
-            # staging lands inside this test's own tmp_path sandbox instead of
-            # the real process cwd.
-            lambda: _FakeSettings({"SOFTWARE_PATH": str(media_path), "LIBRARY_PATH": str(tmp_path)}),
+            lambda: _FakeSettings({"SOFTWARE_PATH": str(media_path)}),
         )
+        # LIBRARY_PATH backs chunked-upload staging (library/tmp_chunks/, a
+        # sibling of software/), so staging lands inside this test's tmp_path.
+        _patch_library_path(monkeypatch, tmp_path)
         # The in-memory rate limiter is module-level and persists across test
         # methods; bypass it so the 10-inits-per-60s bucket never trips.
         monkeypatch.setattr(rl, "enforce", lambda *a, **kw: None)
@@ -777,8 +784,9 @@ class TestChunkedMediaUploadExtensionAllowlist:
         monkeypatch.setattr(
             settings_mod,
             "get_settings",
-            lambda: _FakeSettings({"MEDIA_PATH": str(media_path), "LIBRARY_PATH": str(tmp_path)}),
+            lambda: _FakeSettings({"MEDIA_PATH": str(media_path)}),
         )
+        _patch_library_path(monkeypatch, tmp_path)
         monkeypatch.setattr(rl, "enforce", lambda *a, **kw: None)
         _register_upload_domains()
 

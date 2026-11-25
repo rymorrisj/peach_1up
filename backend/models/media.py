@@ -79,21 +79,17 @@ def _compute_media_url(path: Optional[str]) -> Optional[str]:
     """Resolve any library-rooted absolute path to its servable /media/{file_path}
     URL (main.py's static route, which resolves any path under LIBRARY_PATH, not
     specifically the MEDIA_PATH subtree). Shared by cover_art_url and file_url on
-    both MediaItemRead and MediaItemBundleRead, one path-resolution rule instead
-    of a copy per field."""
+    every read model, one path-resolution rule instead of a copy per field."""
     if not path:
         return None
-    from backend.service.utils.path_utils import is_untrusted_remote_path
+    from backend.service.utils.path_utils import is_untrusted_remote_path, library_root
 
     # MED-10 read side: no resolve()/exists() on a stored UNC or device path.
     if is_untrusted_remote_path(path):
         return None
     try:
-        from backend.service.utils import settings as _s
-
-        lib_root = Path(_s.get("LIBRARY_PATH"))
         resolved = Path(path).resolve()
-        rel = resolved.relative_to(lib_root.resolve())
+        rel = resolved.relative_to(library_root())
         if not resolved.exists():
             return None
         return "/media/" + rel.as_posix()

@@ -85,11 +85,11 @@ def media_client(tmp_path, monkeypatch):
             app.dependency_overrides.pop(get_db, None)
 
 
-def _logged_in_cookie(db) -> str:
+def _logged_in_cookie(db, *, is_owner=True, **fields) -> str:
     from backend.core.identity import issue_session
     from backend.models.user import UserItem
 
-    user = UserItem(name="Viewer", is_owner=False, is_admin=False)
+    user = UserItem(name="Viewer", is_owner=is_owner, is_admin=False, **fields)
     db.add(user)
     db.commit()
     db.refresh(user)
@@ -229,3 +229,164 @@ class TestMediaRouteHardening:
         resp = self._get(media_client, path)
 
         assert resp.status_code == 404
+
+
+def _game_cover(db, slug, cover, rating):
+    from backend.models.game import GameItem, GameItemBundle
+
+    game = GameItemBundle(title=slug, platform="dos", slug=slug, content_rating=rating)
+    db.add(game)
+    db.flush()
+    db.add(GameItem(game_item_bundle_id=game.id, file_path=f"/games/{slug}.img", cover_art_path=str(cover)))
+    db.commit()
+    return game
+
+
+def _media(db, slug, *, game=None, file=None, item_cover=None, bundle_cover=None, rating=None):
+    from backend.models.media import MediaItem, MediaItemBundle, make_entity_link
+
+    bundle = MediaItemBundle(
+        title=slug,
+        media_kind="image",
+        slug=slug,
+        content_rating=rating,
+        cover_art_path=str(bundle_cover) if bundle_cover else None,
+    )
+    db.add(bundle)
+    db.flush()
+    db.add(
+        MediaItem(
+            title=slug,
+            media_kind="image",
+            file_path=str(file or f"/media/{slug}.png"),
+            cover_art_path=str(item_cover) if item_cover else None,
+            media_item_bundle_id=bundle.id,
+        )
+    )
+    if game is not None:
+        db.add(make_entity_link("media_item_bundle", bundle.id, "game_item_bundle", game.id))
+    db.commit()
+    return bundle
+
+
+def _app_cover(db, slug, cover):
+    from backend.models.app import AppItem, AppItemBundle
+
+    app = AppItemBundle(title=slug, platform="ps1", slug=slug)
+    db.add(app)
+    db.flush()
+    db.add(AppItem(app_item_bundle_id=app.id, file_path=f"/apps/{slug}.exe", cover_art_path=str(cover)))
+    db.commit()
+    return app
+
+
+class TestMediaRouteVisibility:
+    """A non-owner is served only a file a row they may see owns. Hidden,
+    unowned and missing files answer exactly alike."""
+
+    @pytest.fixture
+    def image(self, media_client, tmp_path):
+        def _make(name):
+            path = (tmp_path / "library" / "art" / name).resolve()
+            path.parent.mkdir(exist_ok=True)
+            path.write_bytes(b"png")
+            return path
+
+        return _make
+
+    def _get(self, media_client, *names, **user):
+        client, db = media_client
+        user = {"is_owner": False, "max_content_rating": "E", **user}
+        headers = {"Cookie": _logged_in_cookie(db, **user)}
+        return [client.get(f"/media/art/{name}", headers=headers) for name in names]
+
+    def test_hidden_unowned_and_missing_are_the_same_404(self, media_client, image):
+        _, db = media_client
+        hidden = _game_cover(db, "hidden", image("hidden.png"), "M")
+        files = {"file": image("shot.png"), "item_cover": image("item.png"), "bundle_cover": image("b.png")}
+        _media(db, "shots", game=hidden, **files)
+        image("unowned.png")
+
+        names = ("hidden.png", "shot.png", "item.png", "b.png", "unowned.png", "missing.png")
+        responses = self._get(media_client, *names)
+
+        assert {r.status_code for r in responses} == {404}
+        for r in responses:
+            r.headers.pop("x-request-id", None)
+        assert len({(r.content, tuple(sorted(r.headers.items()))) for r in responses}) == 1
+
+    def test_blocklisted_app_cover_is_404_for_that_user_only(self, media_client, image):
+        from backend.models.media_restriction import MediaRestriction
+        from backend.models.user import UserItem
+
+        client, db = media_client
+        app = _app_cover(db, "tool", image("app.png"))
+        cookie = _logged_in_cookie(db, is_owner=False)
+        assert client.get("/media/art/app.png", headers={"Cookie": cookie}).status_code == 200
+
+        user_id = db.query(UserItem.id).scalar()
+        db.add(MediaRestriction(user_item_id=user_id, app_item_bundle_id=app.id))
+        db.commit()
+
+        assert client.get("/media/art/app.png", headers={"Cookie": cookie}).status_code == 404
+
+    def test_every_kind_of_visible_owner_is_served(self, media_client, image):
+        _, db = media_client
+        game = _game_cover(db, "seen", image("game.png"), "E")
+        _app_cover(db, "tool", image("app.png"))
+        files = {"file": image("shot.png"), "item_cover": image("item.png"), "bundle_cover": image("b.png")}
+        _media(db, "shots", game=game, **files)
+
+        responses = self._get(media_client, "game.png", "app.png", "shot.png", "item.png", "b.png")
+
+        assert [r.status_code for r in responses] == [200] * 5
+
+    def test_a_file_shared_by_a_hidden_and_a_visible_row_is_served(self, media_client, image):
+        _, db = media_client
+        shared = image("shared.png")
+        _game_cover(db, "hidden", shared, "M")
+        _game_cover(db, "seen", shared, "E")
+
+        assert [r.status_code for r in self._get(media_client, "shared.png")] == [200]
+
+    def test_a_row_stored_with_another_spelling_of_the_path_still_owns_it(self, media_client, image):
+        _, db = media_client
+        cover = image("spelled 100%_a.png")
+        _game_cover(db, "seen", cover.parent / "x" / ".." / cover.name, "E")
+
+        assert [r.status_code for r in self._get(media_client, "spelled 100%25_a.png")] == [200]
+
+    def test_a_same_named_file_of_a_visible_game_does_not_expose_a_hidden_one(self, media_client, image, tmp_path):
+        client, db = media_client
+        hidden = image("cover.png")
+        other = tmp_path / "library" / "other" / "cover.png"
+        other.parent.mkdir()
+        other.write_bytes(b"png")
+        _game_cover(db, "hidden", hidden, "M")
+        _game_cover(db, "seen", other.resolve(), "E")
+
+        assert [r.status_code for r in self._get(media_client, "cover.png")] == [404]
+
+    def test_the_owner_is_served_hidden_and_unowned_files(self, media_client, image):
+        _, db = media_client
+        _game_cover(db, "hidden", image("hidden.png"), "M")
+        image("unowned.png")
+
+        responses = self._get(media_client, "hidden.png", "unowned.png", is_owner=True)
+
+        assert [r.status_code for r in responses] == [200, 200]
+
+
+class TestBlankLibraryPath:
+    @pytest.mark.parametrize("value", [None, "", "   "])
+    def test_503_and_nothing_is_served_from_the_working_directory(self, media_client, tmp_path, monkeypatch, value):
+        import backend.service.utils.settings as settings_state
+
+        client, db = media_client
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setitem(settings_state._state, "LIBRARY_PATH", value)
+
+        resp = client.get("/media/outside.txt", headers={"Cookie": _logged_in_cookie(db)})
+
+        assert resp.status_code == 503, resp.text
+        assert resp.json()["detail"] == "LIBRARY_PATH is not configured."

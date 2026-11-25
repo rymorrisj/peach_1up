@@ -9,6 +9,7 @@
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
+    "full-checks": "tsc --noEmit && eslint && prettier --check .",
     "preview": "vite preview",
     "test": "vitest",
     "test:watch": "vitest",

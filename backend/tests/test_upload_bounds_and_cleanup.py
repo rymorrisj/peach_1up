@@ -27,8 +27,11 @@ class _FakeSettings:
 
 def _patch_library_path(monkeypatch, tmp_path):
     import backend.core.settings as settings_mod
+    import backend.service.utils.settings as utils_settings
 
-    monkeypatch.setattr(settings_mod, "get_settings", lambda: _FakeSettings({"LIBRARY_PATH": str(tmp_path)}))
+    fake = _FakeSettings({"LIBRARY_PATH": str(tmp_path)})
+    monkeypatch.setattr(settings_mod, "get_settings", lambda: fake)
+    monkeypatch.setattr(utils_settings, "get", fake.get)
 
 
 @pytest.fixture(autouse=True)

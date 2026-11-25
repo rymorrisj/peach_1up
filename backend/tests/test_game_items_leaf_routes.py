@@ -264,39 +264,66 @@ class TestLeafPatchCover:
         resp = c.patch(f"/api/v1/game-item/{leaf.id}", json={"cover_art_path": str(outside)})
 
         assert resp.status_code == 422, resp.text
-        assert "library" in resp.json()["detail"]
         db.refresh(leaf)
         assert leaf.cover_art_path is None
 
-    def test_outside_path_gives_the_same_answer_whether_or_not_it_exists(self, http_client, library, tmp_path):
-        existing = tmp_path / "elsewhere.png"
-        existing.write_bytes(b"png")
-        missing = tmp_path / "missing.png"
+    def test_every_rejection_is_the_same_422_and_names_no_path(self, http_client, library, tmp_path):
+        outside = tmp_path / "elsewhere.png"
+        outside.write_bytes(b"png")
+        not_image = library / "media" / "notes.txt"
+        not_image.write_text("x")
         c, _, leaf = self._owner_and_leaf(http_client)
+        paths = (outside, tmp_path / "gone.png", library / "media" / "gone.png", not_image, "bad\x00name.png")
 
-        a = c.patch(f"/api/v1/game-item/{leaf.id}", json={"cover_art_path": str(existing)})
-        b = c.patch(f"/api/v1/game-item/{leaf.id}", json={"cover_art_path": str(missing)})
+        responses = [c.patch(f"/api/v1/game-item/{leaf.id}", json={"cover_art_path": str(p)}) for p in paths]
+
+        assert {(r.status_code, r.text) for r in responses} == {
+            (422, '{"detail":"This file cannot be used as cover art."}')
+        }
+
+    def test_blank_library_path_fails_closed(self, http_client, library, monkeypatch):
+        from backend.service.utils import settings as settings_mod
+
+        cover = library / "media" / "cover.png"
+        cover.write_bytes(b"png")
+        c, _, leaf = self._owner_and_leaf(http_client)
+        monkeypatch.setattr(settings_mod, "get", lambda key, default=None: default)
+        monkeypatch.chdir(library)
+
+        resp = c.patch(f"/api/v1/game-item/{leaf.id}", json={"cover_art_path": str(cover)})
+
+        assert resp.status_code == 422, resp.text
+
+    def test_a_hidden_items_image_answers_like_a_missing_one(self, http_client, library):
+        hidden_cover = (library / "media" / "hidden.png").resolve()
+        hidden_cover.write_bytes(b"png")
+        c, db, app = http_client
+        user = _make_user(db, can_manage_game=True)
+        _set_active_user(app, user)
+        hidden = _make_game_bundle(db, slug="hidden")
+        _make_leaf(db, hidden, cover_art_path=str(hidden_cover))
+        _restrict(db, user, hidden)
+        leaf = _make_leaf(db, _make_game_bundle(db, slug="seen"))
+
+        a = c.patch(f"/api/v1/game-item/{leaf.id}", json={"cover_art_path": str(hidden_cover)})
+        b = c.patch(f"/api/v1/game-item/{leaf.id}", json={"cover_art_path": str(library / "media" / "gone.png")})
 
         assert a.status_code == b.status_code == 422
-        assert a.json()["detail"] == b.json()["detail"]
-        assert str(tmp_path) not in a.json()["detail"]
+        assert a.text == b.text
+        db.refresh(leaf)
+        assert leaf.cover_art_path is None
 
-    def test_missing_cover_inside_the_library_is_400_and_names_no_path(self, http_client, library):
-        missing = library / "media" / "missing.png"
-        c, _, leaf = self._owner_and_leaf(http_client)
+    def test_a_visible_items_image_is_accepted(self, http_client, library):
+        cover = (library / "media" / "seen.png").resolve()
+        cover.write_bytes(b"png")
+        c, db, app = http_client
+        _set_active_user(app, _make_user(db, can_manage_game=True))
+        _make_leaf(db, _make_game_bundle(db, slug="source"), cover_art_path=str(cover))
+        leaf = _make_leaf(db, _make_game_bundle(db, slug="target"))
 
-        resp = c.patch(f"/api/v1/game-item/{leaf.id}", json={"cover_art_path": str(missing)})
+        resp = c.patch(f"/api/v1/game-item/{leaf.id}", json={"cover_art_path": str(cover)})
 
-        assert resp.status_code == 400, resp.text
-        assert resp.json()["detail"] == "cover_art_path does not exist."
-
-    def test_unparseable_cover_path_is_a_generic_400(self, http_client, library):
-        c, _, leaf = self._owner_and_leaf(http_client)
-
-        resp = c.patch(f"/api/v1/game-item/{leaf.id}", json={"cover_art_path": "bad\x00name.png"})
-
-        assert resp.status_code == 400, resp.text
-        assert resp.json()["detail"] == "cover_art_path is not a valid path."
+        assert resp.status_code == 200, resp.text
 
     def test_explicit_null_clears_cover_and_executable_but_keeps_the_file(self, http_client, library):
         cover = library / "media" / "cover.png"

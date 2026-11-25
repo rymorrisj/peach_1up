@@ -41,7 +41,7 @@ import httpx2
 from fastapi import HTTPException
 
 from backend.service.metadata_providers import ASSET_CDN_HOSTS
-from backend.service.utils.path_utils import resolve_under, safe_basename
+from backend.service.utils.path_utils import library_root, resolve_under, safe_basename
 
 _TIMEOUT = 15.0
 DEFAULT_MAX_BYTES = 20 * 1024 * 1024  # 20 MB
@@ -185,9 +185,10 @@ _SNIFF_BYTES = 12
 
 
 def _library_root() -> Path:
-    from backend.service.utils import settings as _s
-
-    return Path(_s.get("LIBRARY_PATH")).resolve()
+    try:
+        return library_root()
+    except ValueError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from None
 
 
 def _require_under_library(path: Path, lib_root: Path, what: str) -> Path:

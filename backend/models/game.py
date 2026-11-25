@@ -1,5 +1,4 @@
 from datetime import datetime
-from pathlib import Path
 from typing import Literal, Optional, TYPE_CHECKING
 
 from pydantic import computed_field, model_validator
@@ -10,7 +9,7 @@ from sqlmodel import Field, Relationship, SQLModel
 from backend.constants import PC_PLATFORMS
 from backend.constants_generated import PlatformValue, FileType, ItemType
 from backend.models.drive import Drive, DriveRead
-from backend.models.media import LinkedEntityRef
+from backend.models.media import LinkedEntityRef, _compute_media_url
 from backend.models.tag import TagRead, get_tags_for_entities, get_tags_for_entity
 
 if TYPE_CHECKING:
@@ -141,23 +140,7 @@ class GameItemRead(SQLModel):
 
     @model_validator(mode="after")
     def _compute_cover_art_url(self) -> "GameItemRead":
-        if not self.cover_art_path:
-            return self
-        from backend.service.utils.path_utils import is_untrusted_remote_path
-
-        # MED-10 read side: no resolve()/exists() on a stored UNC or device path.
-        if is_untrusted_remote_path(self.cover_art_path):
-            return self
-        try:
-            from backend.service.utils import settings as _s
-
-            lib_root = Path(_s.get("LIBRARY_PATH"))
-            resolved = Path(self.cover_art_path).resolve()
-            rel = resolved.relative_to(lib_root.resolve())
-            if resolved.exists():
-                self.cover_art_url = "/media/" + rel.as_posix()
-        except ValueError:
-            pass
+        self.cover_art_url = _compute_media_url(self.cover_art_path)
         return self
 
 
@@ -222,9 +205,9 @@ class GameItemBundle(SQLModel, table=True):
     launch_commands: Optional[list[str]] = Field(default=None, sa_column=Column(JSON))
     # Trailer/video links fetched from a metadata provider (TheGamesDB's
     # youtube field, IGDB's videos field), never downloaded, stored verbatim
-    # as-is. Shape: list of {"type": str, "url": str}, "type" is "trailer"
-    # for every entry today; a typed list rather than a scalar column since
-    # IGDB alone can already return more than one video per game. Same
+    # as-is. Shape: list of {"type", "url", "source"}, see links.py; a typed
+    # list rather than a scalar column since IGDB alone can already return
+    # more than one video per game. Same
     # JSON-column pattern as launch_commands above.
     external_links: Optional[list[dict]] = Field(default=None, sa_column=Column(JSON))
     # Set when a Fetch Metadata Keep last successfully applied metadata to

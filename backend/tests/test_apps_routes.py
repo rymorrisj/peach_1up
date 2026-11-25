@@ -173,6 +173,28 @@ class TestAppLeafPatch:
         db.refresh(leaf)
         assert leaf.executable_path is None
 
+    def test_cover_cannot_point_at_a_hidden_apps_image(self, http_client, app_library):
+        from backend.models.media_restriction import MediaRestriction
+
+        hidden_cover = (app_library / "hidden.png").resolve()
+        hidden_cover.write_bytes(b"png")
+        c, db, app = http_client
+        user = _make_user(db, can_manage_app=True)
+        _set_active_user(app, user)
+        hidden = _make_app_bundle(db, slug="hidden")
+        _make_app_item(db, hidden, cover_art_path=str(hidden_cover))
+        db.add(MediaRestriction(user_item_id=user.id, app_item_bundle_id=hidden.id))
+        db.commit()
+        leaf = _make_app_item(db, _make_app_bundle(db, slug="seen"))
+
+        a = c.patch(f"/api/v1/app-item/{leaf.id}", json={"cover_art_path": str(hidden_cover)})
+        b = c.patch(f"/api/v1/app-item/{leaf.id}", json={"cover_art_path": str(app_library / "gone.png")})
+
+        assert a.status_code == b.status_code == 422
+        assert a.text == b.text
+        db.refresh(leaf)
+        assert leaf.cover_art_path is None
+
     def test_path_errors_are_generic_and_never_echo_the_path(self, http_client, app_library):
         c, db, leaf = self._owner_and_leaf(http_client)
         missing = app_library / "software" / "missing.exe"

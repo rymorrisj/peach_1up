@@ -1,9 +1,10 @@
 """External link handling for the Fetch Metadata flow.
 
-A provider link is stored on GameItemBundle.external_links as
-{"type", "url", "source": "provider"}. The server never fetches or follows
-these URLs; they are only stored and shown, so the one rule enforced here is
-that nothing but a plain http(s) URL is ever kept.
+A link is stored on GameItemBundle.external_links as exactly
+{"type", "url", "source"}. source is set here by who wrote the entry,
+"provider" or "user", because replace_provider_links drops provider entries
+on the next fetch and keeps the rest. The server never fetches or follows
+these URLs, and nothing but a plain http(s) URL is ever kept.
 """
 
 from __future__ import annotations
@@ -12,6 +13,7 @@ from typing import Iterable, Optional
 from urllib.parse import urlsplit
 
 PROVIDER_SOURCE = "provider"
+USER_SOURCE = "user"
 PROVIDER_LINK_CAP = 20
 _MAX_URL_LENGTH = 2048
 LINK_TYPES = frozenset({"official", "store", "wiki", "social", "trailer", "other"})
@@ -84,11 +86,19 @@ def _is_web_url(url: object) -> bool:
     )
 
 
-def web_links(raw: Optional[list], *, strict: bool = False) -> Optional[list]:
-    """*raw* limited to dict entries with a plain http(s) url, otherwise
-    unchanged. With *strict* a bad entry, or more than PROVIDER_LINK_CAP
-    entries, raises ValueError (the message never carries a value); without
-    it bad entries are dropped, for reading what is already stored."""
+def _entry(link: dict, source: str) -> dict:
+    link_type = link.get("type")
+    known = isinstance(link_type, str) and link_type in LINK_TYPES
+    return {"type": link_type if known else "other", "url": link["url"], "source": source}
+
+
+def web_links(raw: Optional[list], *, strict: bool = False, stored: Optional[list] = None) -> Optional[list]:
+    """*raw* limited to dict entries with a plain http(s) url, each rebuilt
+    by _entry. Without *strict*, for reading what is already stored, bad
+    entries are dropped. With it, for a user's write, a bad entry or more
+    than PROVIDER_LINK_CAP entries raises ValueError (the message never
+    carries a value), and an entry keeps the provider source only when it
+    repeats one already in *stored*."""
     if raw is None:
         return None
     if strict and len(raw) > PROVIDER_LINK_CAP:
@@ -96,7 +106,11 @@ def web_links(raw: Optional[list], *, strict: bool = False) -> Optional[list]:
     kept = [e for e in raw if isinstance(e, dict) and _is_web_url(e.get("url"))]
     if strict and len(kept) != len(raw):
         raise ValueError("Every external link needs a plain http or https url.")
-    return kept
+    out = [_entry(e, PROVIDER_SOURCE if e.get("source") == PROVIDER_SOURCE else USER_SOURCE) for e in kept]
+    if strict:
+        trusted = web_links(stored) or []
+        out = [e if e in trusted else {**e, "source": USER_SOURCE} for e in out]
+    return out
 
 
 def clean_provider_links(raw: Optional[Iterable[object]]) -> list[dict]:
@@ -111,14 +125,7 @@ def clean_provider_links(raw: Optional[Iterable[object]]) -> list[dict]:
         if not _is_web_url(url) or url in seen:
             continue
         seen.add(url)
-        link_type = entry.get("type")
-        out.append(
-            {
-                "type": link_type if link_type in LINK_TYPES else "other",
-                "url": url,
-                "source": PROVIDER_SOURCE,
-            }
-        )
+        out.append(_entry(entry, PROVIDER_SOURCE))
         if len(out) == PROVIDER_LINK_CAP:
             break
     return out

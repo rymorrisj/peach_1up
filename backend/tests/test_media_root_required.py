@@ -11,13 +11,10 @@ import pytest
 
 
 class _FakeSettings:
-    def __init__(self, media_path, library_path=""):
+    def __init__(self, media_path):
         self._media_path = media_path
-        self._library_path = library_path
 
     def get_env_var(self, key):
-        if key == "LIBRARY_PATH":
-            return self._library_path
         if key != "MEDIA_PATH":
             return ""
         if self._media_path is None:
@@ -34,9 +31,13 @@ _UNSET = [None, "", "   "]
 @pytest.fixture
 def media_settings(monkeypatch):
     import backend.core.settings as core_settings
+    import backend.service.utils.settings as utils_settings
 
     def _set(value, library_path=""):
-        monkeypatch.setattr(core_settings, "get_settings", lambda: _FakeSettings(value, library_path))
+        monkeypatch.setattr(core_settings, "get_settings", lambda: _FakeSettings(value))
+        monkeypatch.setattr(
+            utils_settings, "get", lambda key, default=None: library_path if key == "LIBRARY_PATH" else default
+        )
 
     return _set
 

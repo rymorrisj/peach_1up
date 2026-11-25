@@ -23,14 +23,16 @@ from backend.models.game import (
     derive_item_type,
 )
 from backend.service.media.delete import should_delete_media
+from backend.service.media.file_access import checked_cover_path
 from backend.service.media.file_cleanup import leaf_media_targets, remove_leaf_media
 from backend.service.utils.confirmation_tokens import REJECTED_DETAIL, delete_binding
 from backend.service.utils.confirmation_tokens import consume as _consume
 from backend.service.utils.file_types import is_drive_image, file_type_from_path, resolve_media_file_from_directory
-from backend.service.utils.path_utils import normalise_path, resolve_under
+from backend.service.utils.path_utils import library_root, normalise_path, resolve_under
 from backend.service.utils.slug_generator import generate_collection_slug, slugify, unique_slug
 
 if TYPE_CHECKING:
+    from backend.models.user import UserItem
     from backend.service.utils.detection.formatscout_adapter import MediaDetection
 
 _MEDIA_SUFFIXES = {".iso", ".cue", ".exe", ".com", ".zip"}
@@ -1594,7 +1596,9 @@ def update_library_collection(
         from backend.service.metadata_providers.links import web_links
 
         try:
-            fields["external_links"] = web_links(fields["external_links"], strict=True)
+            fields["external_links"] = web_links(
+                fields["external_links"], strict=True, stored=collection.external_links
+            )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from None
     _validate_platform_confirmation(collection, fields)
@@ -1611,66 +1615,59 @@ def update_library_collection(
     return collection
 
 
-_PATH_FIELDS = {"executable_path", "cover_art_path"}
-# executable_path is what coordinator.py prefers over media_path when
-# building a LaunchSpec (see _launch_entity), so it is the one field here
-# that can steer a launch outside the library entirely if left unchecked.
-_CONTAINMENT_FIELDS = {"executable_path"}
-
-
 def _in_games_library(resolved: Path) -> bool:
     from backend.service.utils.path_utils import library_domain_root
 
     return resolved.is_relative_to(library_domain_root("games"))
 
 
-def validate_leaf_paths(fields: dict, contained: Callable[[Path], bool]) -> None:
-    """Normalise, confine and existence-check the path fields present in
-    *fields*, in place; null values are left to clear the column.
+def validate_leaf_paths(fields: dict, contained: Callable[[Path], bool], viewer: UserItem, db: Session) -> None:
+    """Validate the path fields present in *fields*, in place; null values
+    are left to clear the column. cover_art_path goes through
+    checked_cover_path.
 
-    executable_path must satisfy *contained*, and is refused with 503 while
-    SOFTWARE_PATH is unset, so a missing root never turns the check off.
-    Containment runs before any existence test and no message names a path,
-    so an outside path answers the same whether or not it exists. The detail
-    goes to the log only. Shared by the game and app leaf PATCH.
+    executable_path, which steers a launch, must satisfy *contained*, and is
+    refused with 503 while SOFTWARE_PATH is unset, so a missing root never
+    turns the check off. Containment runs before any existence test and no
+    message names a path, so an outside path answers the same whether or not
+    it exists. The detail goes to the log only. Shared by the game and app
+    leaf PATCH.
     """
     from backend.core.logger import get_logger
+    from backend.core.settings import get_settings
 
     log = get_logger(__name__)
-    for key in _PATH_FIELDS & fields.keys():
-        if fields[key] is None:
-            continue
-        if key in _CONTAINMENT_FIELDS:
-            from backend.core.settings import get_settings
-
-            if not (get_settings().get("SOFTWARE_PATH", "") or "").strip():
-                raise HTTPException(status_code=503, detail="SOFTWARE_PATH is not configured.")
-        try:
-            resolved = normalise_path(fields[key])
-        except ValueError as exc:
-            log.warning("Rejected %s %r: %s", key, fields[key], exc)
-            raise HTTPException(status_code=400, detail=f"{key} is not a valid path.") from None
-        if key == "cover_art_path":
-            from backend.service.games.leaf_covers import require_cover_in_library
-
-            require_cover_in_library(resolved, fields[key])
-        if key in _CONTAINMENT_FIELDS and not contained(resolved):
-            log.warning("Rejected %s %r: outside the permitted library location", key, fields[key])
-            raise HTTPException(status_code=422, detail=f"{key} is outside the permitted library location.")
-        if not resolved.exists():
-            log.warning("Rejected %s %r: does not exist", key, fields[key])
-            raise HTTPException(status_code=400, detail=f"{key} does not exist.")
-        fields[key] = str(resolved)
+    if "cover_art_path" in fields:
+        fields["cover_art_path"] = checked_cover_path(fields["cover_art_path"], library_root, viewer, db)
+    raw = fields.get("executable_path")
+    if raw is None:
+        return
+    if not (get_settings().get("SOFTWARE_PATH", "") or "").strip():
+        raise HTTPException(status_code=503, detail="SOFTWARE_PATH is not configured.")
+    try:
+        resolved = normalise_path(raw)
+    except ValueError as exc:
+        log.warning("Rejected executable_path %r: %s", raw, exc)
+        raise HTTPException(status_code=400, detail="executable_path is not a valid path.") from None
+    if not contained(resolved):
+        log.warning("Rejected executable_path %r: outside the permitted library location", raw)
+        raise HTTPException(status_code=422, detail="executable_path is outside the permitted library location.")
+    if not resolved.exists():
+        log.warning("Rejected executable_path %r: does not exist", raw)
+        raise HTTPException(status_code=400, detail="executable_path does not exist.")
+    fields["executable_path"] = str(resolved)
 
 
-def update_library_leaf(collection_id: int, leaf_id: int, body: GameItemUpdate, db: Session) -> GameItem:
+def update_library_leaf(
+    collection_id: int, leaf_id: int, body: GameItemUpdate, viewer: UserItem, db: Session
+) -> GameItem:
     """Only fields present in the body are written; an explicit null clears
     the column. Clearing a cover never deletes the file."""
     leaf = db.get(GameItem, leaf_id)
     if not leaf or leaf.game_item_bundle_id != collection_id:
         raise HTTPException(status_code=404, detail="Software item not found.")
     fields = body.model_dump(exclude_unset=True)
-    validate_leaf_paths(fields, _in_games_library)
+    validate_leaf_paths(fields, _in_games_library, viewer, db)
     for key, value in fields.items():
         setattr(leaf, key, value)
     db.commit()

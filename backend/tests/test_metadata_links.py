@@ -133,18 +133,33 @@ class TestWebLinks:
                 strict=True,
             )
 
-    def test_strict_keeps_valid_entries_unchanged(self):
+    def test_strict_drops_extra_keys_checks_the_type_and_cannot_forge_source(self):
         raw = [
-            {"type": "official", "url": "https://example.com/a"},
+            {"type": "official", "url": "https://example.com/a", "source": "provider", "html": "<b>x</b>"},
             {"type": "x", "url": "http://example.com/b", "source": "manual"},
+            {"type": ["store"], "url": "https://example.com/c"},
         ]
 
-        assert links.web_links(raw, strict=True) == raw
+        assert links.web_links(raw, strict=True) == [
+            {"type": "official", "url": "https://example.com/a", "source": "user"},
+            {"type": "other", "url": "http://example.com/b", "source": "user"},
+            {"type": "other", "url": "https://example.com/c", "source": "user"},
+        ]
+
+    def test_strict_keeps_the_provider_source_only_for_a_stored_provider_entry(self):
+        kept = {"type": "wiki", "url": "https://example.com/w", "source": "provider"}
+        mine = {"type": "other", "url": "https://example.com/m", "source": "user"}
+
+        out = links.web_links(
+            [kept, {**mine, "source": "provider"}, {**kept, "type": "store"}], strict=True, stored=[kept, mine]
+        )
+
+        assert [link["source"] for link in out] == ["provider", "user", "user"]
 
     def test_lenient_drops_bad_entries_and_keeps_none(self):
-        raw = [{"url": "javascript:x"}, {"url": "https://example.com/ok"}, "junk"]
+        raw = [{"url": "javascript:x"}, {"url": "https://example.com/ok", "extra": 1}, "junk"]
 
-        assert links.web_links(raw) == [{"url": "https://example.com/ok"}]
+        assert links.web_links(raw) == [{"type": "other", "url": "https://example.com/ok", "source": "user"}]
         assert links.web_links(None) is None
 
 
@@ -178,12 +193,14 @@ class TestExternalLinksWriteAndRead:
         bundle = GameItemBundle(title="Doom", platform="dos", slug="doom")
         db.add(bundle)
         db.commit()
-        good = [{"type": "official", "url": "https://example.com/doom"}]
+        sent = [{"type": "official", "url": "https://example.com/doom", "source": "provider", "extra": "x"}]
 
-        update_library_collection(bundle.id, GameItemBundleUpdate(external_links=good), db)
+        update_library_collection(bundle.id, GameItemBundleUpdate(external_links=sent), db)
 
         db.refresh(bundle)
-        assert bundle.external_links == good
+        assert bundle.external_links == [
+            {"type": "official", "url": "https://example.com/doom", "source": "user"},
+        ]
 
     def test_both_read_builders_filter_a_stored_bad_link(self, db):
         from backend.models.game import GameItemBundle, game_item_bundle_to_read, game_item_bundles_to_read_bulk
@@ -202,7 +219,7 @@ class TestExternalLinksWriteAndRead:
         )
         db.add(bundle)
         db.commit()
-        expected = [{"type": "official", "url": "https://example.com/d"}]
+        expected = [{"type": "official", "url": "https://example.com/d", "source": "user"}]
 
         assert game_item_bundle_to_read(bundle, db, viewer=owner).external_links == expected
         assert game_item_bundles_to_read_bulk([bundle], db, viewer=owner)[0].external_links == expected

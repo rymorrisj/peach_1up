@@ -247,10 +247,19 @@ def library_root() -> Path:
     subtree (software/, media/, system/...). Used for state that exists before
     a file's eventual destination domain is even known, e.g. chunked-upload
     staging, so that staging area is not nested inside any one domain's root.
-    """
-    from backend.core.settings import get_settings
 
-    return Path(get_settings().get_env_var("LIBRARY_PATH")).resolve()
+    Reads the stored value, not get_env_var, which would substitute the
+    packaged default for a blank one.
+
+    Raises:
+        ValueError: If LIBRARY_PATH is unset or blank.
+    """
+    from backend.service.utils import settings as _s
+
+    raw = _s.get("LIBRARY_PATH", "")
+    if not raw or not raw.strip():
+        raise ValueError("LIBRARY_PATH is not configured.")
+    return Path(raw).resolve()
 
 
 def is_link(path: Path) -> bool:

@@ -63,6 +63,7 @@ PREVIOUS_ASSETS_ERROR_TYPE = "previous_assets_choice_required"
 APPLY_RUNNING_ERROR_TYPE = "apply_already_running"
 
 CANCELLED_CODE = "cancelled"
+LOCK_LOST_CODE = "lock_lost"
 
 # Asset types preferred for the bundle cover (MED-14), in order.
 _COVER_ASSET_TYPES = ("cover", "boxart_front")
@@ -79,8 +80,9 @@ _running_guard = threading.Lock()
 
 
 class ApplyFailure(Exception):
-    """A failure with a stable machine-readable *code* (CANCELLED_CODE or
-    "cover_rejected"), reported to the client as {code, message}."""
+    """A failure with a stable machine-readable *code* (CANCELLED_CODE,
+    LOCK_LOST_CODE or "cover_rejected"), reported to the client as
+    {code, message}."""
 
     def __init__(self, code: str, message: str):
         super().__init__(message)
@@ -106,15 +108,19 @@ class ApplyPlan:
 
     def restart_window(self) -> None:
         """Restart the stale window when the job starts working, so a thread-pool
-        delay cannot let a second apply take over. A key already taken over is left alone."""
+        delay cannot let a second apply take over.
+
+        Raises:
+            ApplyFailure: LOCK_LOST_CODE when any lock is no longer this
+                plan's, whether or not the apply that took it has finished.
+        """
         with _running_guard:
-            if self._released:
-                return
-            now = time.monotonic()
-            for key in self.lock_keys:
-                if _running_applies.get(key) == self.acquired_at:
-                    _running_applies[key] = now
-            self.acquired_at = now
+            if self._released or any(_running_applies.get(key) != self.acquired_at for key in self.lock_keys):
+                raise ApplyFailure(
+                    LOCK_LOST_CODE, "Another apply for this game started first. Nothing was added. Try again."
+                )
+            self.acquired_at = time.monotonic()
+            _running_applies.update(dict.fromkeys(self.lock_keys, self.acquired_at))
 
     def release(self) -> None:
         """Release the locks once; later calls do nothing, so a key another
@@ -312,7 +318,8 @@ def run_apply(
     more before the commit; nothing is cancellable after it.
 
     Raises:
-        ApplyFailure: cancelled, or the chosen cover cannot be used.
+        ApplyFailure: cancelled, the locks were taken over before the start,
+            or the chosen cover cannot be used.
         HTTPException: 404 if the game vanished, 422/502 from a download or
             path check, 409 on a conflicting concurrent write.
     """

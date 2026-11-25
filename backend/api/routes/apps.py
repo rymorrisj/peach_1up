@@ -188,7 +188,7 @@ def update_app_item(
     active_user: UserItem = require_permission("can_manage_app"),
 ):
     leaf = _visible_leaf(leaf_id, active_user, db)
-    return AppItemRead.model_validate(app_svc.update_app_leaf(leaf.app_item_bundle_id, leaf_id, body, db))
+    return AppItemRead.model_validate(app_svc.update_app_leaf(leaf.app_item_bundle_id, leaf_id, body, active_user, db))
 
 
 @router.delete("/app-item/{leaf_id}", status_code=204)

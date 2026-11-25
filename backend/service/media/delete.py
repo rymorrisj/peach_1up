@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Optional
 from pydantic import BaseModel
 
 from backend.core.logger import get_audit_logger
+from backend.service.media.file_access import visible_rows
 from backend.service.media.file_cleanup import (
     clear_cover_references,
     matching_row_ids,
@@ -76,11 +77,10 @@ def delete_preview(
     item: Optional["MediaItem"] = None,
     bundle: Optional["MediaItemBundle"] = None,
 ) -> MediaDeletePreview:
-    """Game and app cover counts only include rows *viewer* may see. The
-    delete itself still clears covers on every affected row."""
-    from backend.core.dependencies import get_filtered_app_items, get_filtered_game_item_bundles
-    from backend.models.app import AppItem, AppItemBundle
-    from backend.models.game import GameItem, GameItemBundle
+    """Cover counts only include rows *viewer* may see. The delete itself
+    still clears covers on every affected row."""
+    from backend.models.app import AppItem
+    from backend.models.game import GameItem
     from backend.models.media import MediaItem, MediaItemBundle
 
     items = _scope(item, bundle)
@@ -90,24 +90,20 @@ def delete_preview(
     targets: set[str] = set()
     for raw in removable:
         targets |= path_keys(raw)
-    game_visible = GameItem.game_item_bundle_id.in_(
-        get_filtered_game_item_bundles(viewer, db).with_entities(GameItemBundle.id).scalar_subquery()
-    )
-    app_visible = AppItem.app_item_bundle_id.in_(
-        get_filtered_app_items(viewer, db).with_entities(AppItemBundle.id).scalar_subquery()
-    )
-    game_covers = len(matching_row_ids(db, GameItem, ("cover_art_path",), targets, game_visible))
-    app_covers = len(matching_row_ids(db, AppItem, ("cover_art_path",), targets, app_visible))
-    bundle_ids = matching_row_ids(db, MediaItemBundle, ("cover_art_path",), targets)
+    visible = visible_rows(viewer, db)
+
+    def covers(model) -> set[int]:
+        return matching_row_ids(db, model, ("cover_art_path",), targets, visible[model])
+
+    bundle_ids = covers(MediaItemBundle)
     if bundle is not None:
         bundle_ids.discard(bundle.id)
-    media_covers = len(bundle_ids) + len(matching_row_ids(db, MediaItem, ("cover_art_path",), targets) - ids)
     return MediaDeletePreview(
         file_count=len(paths),
         removable_file_count=len(removable),
-        game_cover_count=game_covers,
-        app_cover_count=app_covers,
-        media_cover_count=media_covers,
+        game_cover_count=len(covers(GameItem)),
+        app_cover_count=len(covers(AppItem)),
+        media_cover_count=len(bundle_ids) + len(covers(MediaItem) - ids),
     )
 
 
