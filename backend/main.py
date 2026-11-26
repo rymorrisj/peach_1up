@@ -22,6 +22,7 @@ from fastapi.responses import FileResponse, Response  # noqa: E402
 from fastapi.requests import Request  # noqa: E402
 from fastapi.staticfiles import StaticFiles  # noqa: E402
 from sqlalchemy.orm import Session  # noqa: E402
+from starlette.staticfiles import NotModifiedResponse  # noqa: E402
 
 
 def resource_path(relative: str) -> Path:
@@ -67,6 +68,11 @@ app.add_middleware(RequestLoggingMiddleware)
 
 for _router in ROUTERS:
     app.include_router(_router)
+
+
+# Only its is_not_modified() is used, to reuse Starlette's If-None-Match and
+# If-Modified-Since handling. It serves nothing: no directory is configured.
+_static_files = StaticFiles(check_dir=False)
 
 
 def _is_under_media_root(resolved: Path) -> bool:
@@ -120,8 +126,17 @@ def serve_media(
     # above runs again before a shared browser reuses a copy.
     headers = {"X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-cache"}
     if ext in INLINE_IMAGE_TYPES:
-        return FileResponse(resolved, media_type=INLINE_IMAGE_TYPES[ext], headers=headers)
-    return FileResponse(resolved, headers=headers, filename=resolved.name, content_disposition_type="attachment")
+        kind = {"media_type": INLINE_IMAGE_TYPES[ext]}
+    else:
+        kind = {"filename": resolved.name, "content_disposition_type": "attachment"}
+    # stat_result makes the ETag available now rather than at send time. A 304 is
+    # only decided here, after every check above has passed.
+    response = FileResponse(resolved, headers=headers, stat_result=resolved.stat(), **kind)
+    if request.headers.get("if-none-match", "").strip() == "*" or _static_files.is_not_modified(
+        response.headers, request.headers
+    ):
+        return NotModifiedResponse(response.headers)
+    return response
 
 
 frontend_dist = resource_path("frontend/dist")

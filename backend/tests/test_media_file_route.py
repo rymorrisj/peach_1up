@@ -340,6 +340,7 @@ class TestMediaRouteVisibility:
         missing = client.get("/media/art/missing.png", headers=cookie)
 
         assert first.headers["cache-control"] == "private, no-cache"
+        assert again.status_code == 304
         assert first.headers["etag"] == again.headers["etag"]
         assert again.headers["cache-control"] == "private, no-cache"
         assert "cache-control" not in missing.headers
@@ -359,6 +360,57 @@ class TestMediaRouteVisibility:
 
         assert revalidation.status_code == 404
         assert "cache-control" not in revalidation.headers
+
+    @pytest.mark.parametrize("sent", ["{etag}", "W/{etag}", '"stale", {etag}', "*"])
+    def test_a_matching_if_none_match_is_a_bodyless_304_for_the_owner(self, media_client, image, sent):
+        client, db = media_client
+        image("owned.png")
+        cookie = {"Cookie": _logged_in_cookie(db)}
+        etag = client.get("/media/art/owned.png", headers=cookie).headers["etag"]
+
+        resp = client.get("/media/art/owned.png", headers={**cookie, "If-None-Match": sent.format(etag=etag)})
+
+        assert resp.status_code == 304
+        assert resp.content == b""
+        assert resp.headers["etag"] == etag
+        assert resp.headers["cache-control"] == "private, no-cache"
+
+    def test_a_non_matching_if_none_match_is_a_full_200(self, media_client, image):
+        client, db = media_client
+        image("owned.png")
+        cookie = {"Cookie": _logged_in_cookie(db)}
+
+        resp = client.get("/media/art/owned.png", headers={**cookie, "If-None-Match": '"stale"'})
+
+        assert resp.status_code == 200
+        assert resp.content == b"png"
+
+    def test_a_changed_file_gets_a_new_etag_and_a_200(self, media_client, image):
+        client, db = media_client
+        path = image("owned.png")
+        cookie = {"Cookie": _logged_in_cookie(db)}
+        etag = client.get("/media/art/owned.png", headers=cookie).headers["etag"]
+
+        path.write_bytes(b"a longer replacement body")
+        resp = client.get("/media/art/owned.png", headers={**cookie, "If-None-Match": etag})
+
+        assert resp.status_code == 200
+        assert resp.content == b"a longer replacement body"
+        assert resp.headers["etag"] != etag
+
+    @pytest.mark.parametrize("sent", ["{etag}", "*"])
+    def test_a_capped_user_gets_404_for_a_hidden_file_despite_a_matching_if_none_match(self, media_client, image, sent):
+        client, db = media_client
+        _game_cover(db, "hidden", image("hidden.png"), "M")
+        owner = {"Cookie": _logged_in_cookie(db)}
+        etag = client.get("/media/art/hidden.png", headers=owner).headers["etag"]
+        capped = {"Cookie": _logged_in_cookie(db, is_owner=False, max_content_rating="E")}
+
+        resp = client.get("/media/art/hidden.png", headers={**capped, "If-None-Match": sent.format(etag=etag)})
+
+        assert resp.status_code == 404
+        assert "etag" not in resp.headers
+        assert "cache-control" not in resp.headers
 
     def test_every_kind_of_visible_owner_is_served(self, media_client, image):
         _, db = media_client
@@ -420,3 +472,4 @@ class TestBlankLibraryPath:
 
         assert resp.status_code == 503, resp.text
         assert resp.json()["detail"] == "LIBRARY_PATH is not configured."
+        assert "cache-control" not in resp.headers
