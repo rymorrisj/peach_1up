@@ -311,7 +311,7 @@ class TestSweepOrphans:
         link = root / "linked-upload-id"
         try:
             link.symlink_to(outside, target_is_directory=True)
-        except (OSError, NotImplementedError):
+        except OSError, NotImplementedError:
             pytest.skip("symlinks are not available in this environment")
 
         real_time = core.time.time()

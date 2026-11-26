@@ -133,7 +133,9 @@ class TestGameDelete:
         game = _game(mem_db_session, override=True)
         base = f"/api/v1/game-item-bundle/{game.id}"
 
-        resp = client.delete(base, params={"confirmation_token": _token(client, base, "false"), "delete_media": "false"})
+        resp = client.delete(
+            base, params={"confirmation_token": _token(client, base, "false"), "delete_media": "false"}
+        )
         assert resp.status_code == 200, resp.text
         assert media_deletes == []
 

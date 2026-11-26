@@ -43,7 +43,9 @@ def roots(tmp_path, monkeypatch):
             return default
 
     monkeypatch.setattr(core_settings, "get_settings", lambda: _Settings())
-    monkeypatch.setattr(utils_settings, "get", lambda key, default=None: str(tmp_path) if key == "LIBRARY_PATH" else default)
+    monkeypatch.setattr(
+        utils_settings, "get", lambda key, default=None: str(tmp_path) if key == "LIBRARY_PATH" else default
+    )
     return paths
 
 
@@ -198,7 +200,9 @@ class TestSkippedFileCount:
         victim = _file(roots["games"] / "other" / "keep.iso")
         bundle = _game(db, "doom", file_path=victim)
 
-        assert _delete_game(db, bundle, token=_token(bundle, "game", delete_media=False), delete_media=False, full=True) == ([], 0)
+        assert _delete_game(
+            db, bundle, token=_token(bundle, "game", delete_media=False), delete_media=False, full=True
+        ) == ([], 0)
 
     def test_a_game_file_outside_the_root_is_counted(self, db, roots):
         victim = _file(roots["apps"] / "tool" / "setup.exe")

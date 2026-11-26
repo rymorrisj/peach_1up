@@ -399,9 +399,9 @@ class TestAppBundleRoutes:
             _as(active_user_box, owner)
 
         assert client.patch(f"/api/v1/app-item-bundle/{app.id}", json={"description": "x"}).status_code == 200
-        token = client.post(f"/api/v1/app-item-bundle/{app.id}/confirm-delete", params={"delete_media": "false"}).json()[
-            "confirmation_token"
-        ]
+        token = client.post(
+            f"/api/v1/app-item-bundle/{app.id}/confirm-delete", params={"delete_media": "false"}
+        ).json()["confirmation_token"]
         resp = client.delete(
             f"/api/v1/app-item-bundle/{app.id}",
             params={"confirmation_token": token, "delete_media": "false"},
