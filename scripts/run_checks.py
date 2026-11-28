@@ -5,8 +5,8 @@ import sys
 from run_tests import FRONTEND_DIR, ROOT, VENV_PYTHON, run
 
 STEPS = [
-    ("ruff check", [str(VENV_PYTHON), "-m", "ruff", "check", "backend"], ROOT),
-    ("ruff format --check", [str(VENV_PYTHON), "-m", "ruff", "format", "--check", "backend"], ROOT),
+    ("ruff check", [str(VENV_PYTHON), "-m", "ruff", "check"], ROOT),
+    ("ruff format --check", [str(VENV_PYTHON), "-m", "ruff", "format", "--check"], ROOT),
     ("frontend full-checks", ["npm.cmd", "run", "full-checks"], FRONTEND_DIR),
 ]
 
