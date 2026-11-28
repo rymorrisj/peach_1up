@@ -10,6 +10,9 @@ PIN hash. GET /owner-status is covered in test_owner_guard.py. Covers:
       plus its structural rejections that run before any settings I/O:
       PIN_PEPPER routed to the wrong endpoint (400), a disallowed key (403),
       and an invalid launch_history_retention value (422)
+    - path keys on PATCH /settings: LIBRARY_PATH must be an existing
+      directory, every path key refuses blank and malformed values (422), and
+      a refused batch changes no stored value
     - metadata_fetch_enabled: default false, owner-write only (403 for a
       can_manage_settings sub-account), bool only (422), with get_settings
       monkeypatched to a recorder so no real settings I/O happens
@@ -201,8 +204,8 @@ class _RecordingSettings:
     def set_flag(self, key, value):
         self.flags.append((key, value))
 
-    def set_path(self, key, value):
-        self.paths.append((key, value))
+    def set_paths(self, values):
+        self.paths.extend(values.items())
 
 
 class TestBlankLibraryPath:
@@ -238,6 +241,69 @@ class TestBlankLibraryPath:
 
         assert settings_state._state["LIBRARY_PATH"] == str(tmp_path)
         assert persisted == []
+
+
+class TestPatchPathValidation:
+    """PATCH /settings over the real settings service with throwaway state, so a
+    refusal is checked against every stored value."""
+
+    @pytest.fixture
+    def patch_refused(self, http_client, monkeypatch, tmp_path):
+        import backend.service.utils.settings as settings_state
+        from backend.api.routes import settings as settings_routes
+
+        c, db, app = http_client
+        _set_active_user(app, _make_user(db, can_manage_settings=True))
+        before = {"LIBRARY_PATH": str(tmp_path), "ROMS_PATH": str(tmp_path), "metadata_provider": "thegamesdb"}
+        state, persisted = dict(before), []
+        monkeypatch.setattr(settings_state, "_state", state)
+        monkeypatch.setattr(settings_state, "_persist", lambda key, val: persisted.append((key, val)))
+        monkeypatch.setattr(settings_routes, "get_settings", lambda: settings_state)
+
+        def _patch(updates):
+            resp = c.patch("/api/v1/settings", json={"updates": updates})
+            assert resp.status_code == 422, resp.text
+            assert state == before
+            assert persisted == []
+            return resp.json()["detail"]
+
+        return _patch
+
+    @pytest.mark.parametrize(
+        ("name", "reason"),
+        [("missing", "Path does not exist."), ("a_file", "Path is not a directory.")],
+    )
+    def test_library_path_must_be_an_existing_directory(self, patch_refused, tmp_path, name, reason):
+        (tmp_path / "a_file").write_bytes(b"x")
+
+        assert patch_refused({"LIBRARY_PATH": str(tmp_path / name)}) == f"LIBRARY_PATH: {reason}"
+
+    @pytest.mark.parametrize("value", ["", "   ", None, True, "bad\x00path", "\\\\.\\PhysicalDrive0", "C:relative"])
+    def test_other_path_key_refuses_blank_and_malformed(self, patch_refused, value):
+        assert patch_refused({"ROMS_PATH": value}).startswith("ROMS_PATH")
+
+    def test_refused_batch_changes_no_stored_value(self, patch_refused, tmp_path):
+        valid = tmp_path / "new_library"
+        valid.mkdir()
+
+        patch_refused({"metadata_provider": "igdb", "LIBRARY_PATH": str(valid), "ROMS_PATH": ""})
+
+    def test_every_value_is_checked_before_the_first_write(self, monkeypatch):
+        """A UNC value is judged against the configured roots, so a write between
+        checks could refuse a later value after an earlier one landed."""
+        import backend.service.utils.path_utils as path_utils
+        import backend.service.utils.settings as settings_state
+
+        state = {"SOFTWARE_PATH": "old"}
+        roots_seen: list = []
+        monkeypatch.setattr(settings_state, "_state", state)
+        monkeypatch.setattr(settings_state, "_persist", lambda key, val: None)
+        monkeypatch.setattr(path_utils, "normalise_path", lambda raw: roots_seen.append(state["SOFTWARE_PATH"]) or raw)
+
+        settings_state.set_paths({"SOFTWARE_PATH": "new", "MEDIA_PATH": "other"})
+
+        assert roots_seen == ["old", "old"]
+        assert state == {"SOFTWARE_PATH": "new", "MEDIA_PATH": "other"}
 
 
 class TestMetadataFetchEnabledSetting:

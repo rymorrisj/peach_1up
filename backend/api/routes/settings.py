@@ -10,6 +10,7 @@ from backend.core.dependencies import require_permission
 from backend.core.settings import get_settings
 from backend.models.settings import SettingsPatch
 from backend.models.user import UserItem
+from backend.service.utils.path_utils import normalise_path
 
 router = APIRouter(prefix="/api/v1/settings", tags=["settings"])
 
@@ -48,10 +49,14 @@ class LibraryPathBody(BaseModel):
     path: str
 
 
-def _check_traversal(path_str: str) -> Path:
-    from backend.service.utils.path_utils import normalise_path
-
-    return normalise_path(path_str)
+def _require_directory(path_str: str) -> Path:
+    """The library-path rule, shared by POST /library-path and PATCH LIBRARY_PATH."""
+    resolved = normalise_path(path_str)
+    if not resolved.exists():
+        raise ValueError("Path does not exist.")
+    if not resolved.is_dir():
+        raise ValueError("Path is not a directory.")
+    return resolved
 
 
 # Still "sensitive" in the sense of being scrubbed from GET-all, even though
@@ -84,7 +89,7 @@ _OWNER_ONLY_BOOL_KEYS = {"metadata_fetch_enabled"}
 # rating_ordinals key (would silently reshape every user's content-rating cap).
 # PIN_PEPPER is handled by its own dedicated route and is intentionally absent.
 # Path keys and _ENV_SECRET_KEYS are each routed through their own dedicated
-# write path below (set_path() / set_env_secret()) rather than written to
+# write path below (set_paths() / set_env_secret()) rather than written to
 # settings state raw. _OWNER_ONLY_BOOL_KEYS are allowlisted here and then
 # narrowed to the owner by _check_owner_only_bool_keys.
 _USER_WRITABLE_KEYS = (
@@ -176,19 +181,24 @@ def patch_settings(body: SettingsPatch, active_user: UserItem = require_permissi
                     f"{value!r}. Expected one of {sorted(LAUNCH_HISTORY_RETENTION_VALUES)}."
                 ),
             )
-    if "LIBRARY_PATH" in body.updates:
-        raw = body.updates["LIBRARY_PATH"]
-        if not isinstance(raw, str) or not raw.strip():
-            raise HTTPException(status_code=422, detail="LIBRARY_PATH cannot be blank.")
+    paths = {key: value for key, value in body.updates.items() if key in _ALL_PATH_KEYS}
+    for key, value in paths.items():
+        if isinstance(value, bool):
+            raise HTTPException(status_code=422, detail=f"{key} must be a path string.")
+        if value is None or not value.strip():
+            raise HTTPException(status_code=422, detail=f"{key} cannot be blank.")
+        try:
+            (_require_directory if key == "LIBRARY_PATH" else normalise_path)(value)
+        except (ValueError, OSError) as exc:
+            raise HTTPException(status_code=422, detail=f"{key}: {exc}")
     svc = get_settings()
+    svc.set_paths(paths)
     for key, value in body.updates.items():
-        if key in _ALL_PATH_KEYS:
-            svc.set_path(key, value or "")
-        elif key in _ENV_SECRET_KEYS:
+        if key in _ENV_SECRET_KEYS:
             from backend.service.utils.env_secrets import set_env_secret
 
             set_env_secret(key, value or "")
-        else:
+        elif key not in paths:
             svc.set_flag(key, value)
     return {"updated": list(body.updates.keys())}
 
@@ -354,14 +364,9 @@ def get_owner_status(db: Session = Depends(get_db)):
 @router.post("/library-path")
 def set_library_path(body: LibraryPathBody, _: UserItem = require_permission("can_manage_settings")):
     try:
-        resolved = _check_traversal(body.path)
+        resolved = _require_directory(body.path)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
-
-    if not resolved.exists():
-        raise HTTPException(status_code=400, detail="Path does not exist.")
-    if not resolved.is_dir():
-        raise HTTPException(status_code=400, detail="Path is not a directory.")
 
     settings_key = _LIBRARY_KEY_MAP[body.key]
     svc = get_settings()

@@ -32,6 +32,7 @@ from sqlalchemy.orm import Session
 
 from backend.core.database import ensure_settings_table, get_engine
 from backend.models.settings import Settings
+from backend.service.utils.upload_utils import DEFAULT_UPLOAD_TMP_TTL_SECONDS
 
 
 def _get_project_root() -> Path:
@@ -41,8 +42,6 @@ def _get_project_root() -> Path:
 
 
 _PROJECT_ROOT: Path = _get_project_root()
-
-from backend.service.utils.upload_utils import DEFAULT_UPLOAD_TMP_TTL_SECONDS  # noqa: E402
 
 _DEFAULTS: dict = {
     "LIBRARY_PATH": "",
@@ -260,34 +259,43 @@ def is_suppressed(suppression_id: str) -> bool:
     return suppression_id in _require_init().get("suppress_confirmations", [])
 
 
-def set_path(key: str, value: str) -> None:
-    """Write a path value to settings and update state.
+def set_paths(values: dict[str, str]) -> None:
+    """Write path values (keys from ``_PATH_KEYS``) to settings and update state.
 
-    Covers all keys in ``_PATH_KEYS``: ``LIBRARY_PATH``, ``SOFTWARE_PATH``,
-    ``MEDIA_PATH``, ``OS_PATH``, ``ROMS_PATH``, ``PROFILES_PATH``.
+    Every value is checked before any is written, so UNC values are all judged
+    against the roots configured before this call.
 
     Args:
-        key: The settings key to update. Must be one of the path keys.
-        value: New path value.
+        values: New path value per settings key.
 
     Raises:
         RuntimeError: If init() has not been called.
-        ValueError: If key is not a recognised path key, or LIBRARY_PATH is blank.
+        ValueError: If a key is not a path key, a value is invalid, or
+            LIBRARY_PATH is blank. Nothing is written.
     """
     state = _require_init()
-    if key not in _PATH_KEYS:
-        raise ValueError(f"'{key}' is not a recognised path key. Valid path keys: {', '.join(sorted(_PATH_KEYS))}")
-    if key == "LIBRARY_PATH" and not value.strip():
-        raise ValueError("LIBRARY_PATH cannot be blank.")
-    if value:
-        from backend.service.utils.path_utils import normalise_path
+    checked: dict[str, str] = {}
+    for key, value in values.items():
+        if key not in _PATH_KEYS:
+            raise ValueError(f"'{key}' is not a recognised path key. Valid path keys: {', '.join(sorted(_PATH_KEYS))}")
+        if key == "LIBRARY_PATH" and not value.strip():
+            raise ValueError("LIBRARY_PATH cannot be blank.")
+        if value:
+            from backend.service.utils.path_utils import normalise_path
 
-        try:
-            value = str(normalise_path(value))
-        except ValueError as exc:
-            raise ValueError(f"Invalid path for {key}: {exc}") from exc
-    state[key] = value
-    _persist(key, value)
+            try:
+                value = str(normalise_path(value))
+            except ValueError as exc:
+                raise ValueError(f"Invalid path for {key}: {exc}") from exc
+        checked[key] = value
+    for key, value in checked.items():
+        state[key] = value
+        _persist(key, value)
+
+
+def set_path(key: str, value: str) -> None:
+    """Single-key form of set_paths()."""
+    set_paths({key: value})
 
 
 def reset_db_completed() -> None:
