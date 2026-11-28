@@ -170,7 +170,7 @@ async def upload_install_media(
     from backend.service.utils.upload_utils import DEFAULT_MAX_BYTES, begin_upload, stream_upload_to_disk
 
     svc = get_settings()
-    max_bytes = int(svc.get("UPLOAD_MAX_BYTES", DEFAULT_MAX_BYTES) or DEFAULT_MAX_BYTES)
+    max_bytes = svc.get("UPLOAD_MAX_BYTES") or DEFAULT_MAX_BYTES
     os_root = Path(svc.get_env_var("OS_PATH")).resolve() / environment.platform
 
     dest_dir, dest_path = begin_upload(os_root, file.filename)

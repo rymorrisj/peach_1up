@@ -499,7 +499,7 @@ async def upload_media_archive(
     from backend.service.utils.upload_utils import DEFAULT_MAX_BYTES, begin_upload, stream_upload_to_disk
 
     svc = get_settings()
-    max_bytes = int(svc.get("UPLOAD_MAX_BYTES", DEFAULT_MAX_BYTES) or DEFAULT_MAX_BYTES)
+    max_bytes = svc.get("UPLOAD_MAX_BYTES") or DEFAULT_MAX_BYTES
     dest_dir, dest_path = begin_upload(_media_root(), file.filename)
 
     try:

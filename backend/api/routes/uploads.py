@@ -66,10 +66,7 @@ class InitBody(BaseModel):
 def _setting_int(key: str, default: int) -> int:
     from backend.core.settings import get_settings
 
-    try:
-        return int(get_settings().get(key, default) or default)
-    except TypeError, ValueError:
-        return default
+    return get_settings().get(key, default) or default
 
 
 def _build_domain_router(domain_name: str, permission_flag: str) -> APIRouter:

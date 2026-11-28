@@ -19,6 +19,7 @@ violate this project's fail-loudly rule by masking real configuration.
 from __future__ import annotations
 
 import os
+import re
 import tempfile
 from pathlib import Path
 
@@ -35,6 +36,9 @@ _ENV_KEYS = frozenset(
 )
 
 _dotenv_loaded = False
+
+# Control characters (CR, LF, NUL and the rest), Unicode line separators and lone surrogates.
+_UNSAFE_VALUE_RE = re.compile(r"[\x00-\x1f\x7f-\x9f  \ud800-\udfff]")
 
 
 def _env_path() -> Path:
@@ -55,6 +59,12 @@ def _check_key(key: str) -> None:
         raise ValueError(f"'{key}' is not a recognised .env secret key.")
 
 
+def check_env_value(key: str, value: str) -> None:
+    """Raise ValueError if *value* could break out of its .env line."""
+    if _UNSAFE_VALUE_RE.search(value):
+        raise ValueError(f"{key} must not contain line breaks or other control characters.")
+
+
 def get_env_secret(key: str) -> str:
     """Return the current value of *key* from .env / the process environment."""
     _check_key(key)
@@ -71,6 +81,7 @@ def set_env_secret(key: str, value: str) -> None:
     settings.yaml used before secrets moved here.
     """
     _check_key(key)
+    check_env_value(key, value)
     _ensure_loaded()
 
     path = _env_path()

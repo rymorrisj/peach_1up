@@ -13,6 +13,11 @@ PIN hash. GET /owner-status is covered in test_owner_guard.py. Covers:
     - path keys on PATCH /settings: LIBRARY_PATH must be an existing
       directory, every path key refuses blank and malformed values (422), and
       a refused batch changes no stored value
+    - owner_only keys: 403 for a non-owner before any validation or write, and
+      writable by the owner
+    - unknown keys, control characters in .env values and boolean secrets are
+      refused (422) with nothing written
+    - typed reads: a stored "false" string never reads as true
     - metadata_fetch_enabled: default false, owner-write only (403 for a
       can_manage_settings sub-account), bool only (422), with get_settings
       monkeypatched to a recorder so no real settings I/O happens
@@ -23,10 +28,11 @@ PIN hash. GET /owner-status is covered in test_owner_guard.py. Covers:
 get_env_secret/set_env_secret are monkeypatched, never the real .env, whose
 contents are machine-specific and must not be read or mutated here.
 
-Routes reaching backend.core.settings.get_settings() are out of scope: that
-facade needs init_settings(), a DB/.env-backed boot step this suite does not
-run. The PATCH /settings checks below all raise before they get that far.
+Nothing here runs init_settings(), a DB/.env-backed boot step. Tests that
+reach backend.core.settings.get_settings() monkeypatch it.
 """
+
+from types import SimpleNamespace
 
 import pytest
 
@@ -78,6 +84,29 @@ def _set_active_user(app, user):
     from backend.core.dependencies import get_active_user
 
     app.dependency_overrides[get_active_user] = lambda: user
+
+
+@pytest.fixture
+def stored_settings(http_client, monkeypatch, tmp_path):
+    """PATCH /settings over the real settings service with throwaway state, and a
+    recorder in place of both persistence layers so every write is visible."""
+    import backend.service.utils.settings as settings_state
+    from backend.api.routes import settings as settings_routes
+    from backend.service.utils import env_secrets
+
+    c, db, app = http_client
+    before = {"LIBRARY_PATH": str(tmp_path), "ROMS_PATH": str(tmp_path), "metadata_provider": "thegamesdb"}
+    state, writes = dict(before), []
+    monkeypatch.setattr(settings_state, "_state", state)
+    monkeypatch.setattr(settings_state, "_persist", lambda key, val: writes.append((key, val)))
+    monkeypatch.setattr(env_secrets, "set_env_secret", lambda key, val: writes.append((key, val)))
+    monkeypatch.setattr(settings_routes, "get_settings", lambda: settings_state)
+
+    def _patch(updates, *, owner=False):
+        _set_active_user(app, _make_user(db, is_owner=owner, can_manage_settings=True))
+        return c.patch("/api/v1/settings", json={"updates": updates})
+
+    return SimpleNamespace(patch=_patch, state=state, before=before, writes=writes)
 
 
 # ---------------------------------------------------------------------------
@@ -168,7 +197,7 @@ class TestPatchSettingsGate:
 
     def test_pin_pepper_key_rejected_with_400(self, http_client):
         c, db, app = http_client
-        _set_active_user(app, _make_user(db, can_manage_settings=True))
+        _set_active_user(app, _make_user(db, is_owner=True))
 
         resp = c.patch("/api/v1/settings", json={"updates": {"PIN_PEPPER": "x"}})
 
@@ -220,7 +249,7 @@ class TestBlankLibraryPath:
 
         resp = c.patch(
             "/api/v1/settings",
-            json={"updates": {"metadata_provider": "igdb", "LIBRARY_PATH": value}},
+            json={"updates": {"delete_original_on_upload": True, "LIBRARY_PATH": value}},
         )
 
         assert resp.status_code == 422, resp.text
@@ -248,23 +277,12 @@ class TestPatchPathValidation:
     refusal is checked against every stored value."""
 
     @pytest.fixture
-    def patch_refused(self, http_client, monkeypatch, tmp_path):
-        import backend.service.utils.settings as settings_state
-        from backend.api.routes import settings as settings_routes
-
-        c, db, app = http_client
-        _set_active_user(app, _make_user(db, can_manage_settings=True))
-        before = {"LIBRARY_PATH": str(tmp_path), "ROMS_PATH": str(tmp_path), "metadata_provider": "thegamesdb"}
-        state, persisted = dict(before), []
-        monkeypatch.setattr(settings_state, "_state", state)
-        monkeypatch.setattr(settings_state, "_persist", lambda key, val: persisted.append((key, val)))
-        monkeypatch.setattr(settings_routes, "get_settings", lambda: settings_state)
-
+    def patch_refused(self, stored_settings):
         def _patch(updates):
-            resp = c.patch("/api/v1/settings", json={"updates": updates})
+            resp = stored_settings.patch(updates)
             assert resp.status_code == 422, resp.text
-            assert state == before
-            assert persisted == []
+            assert stored_settings.state == stored_settings.before
+            assert stored_settings.writes == []
             return resp.json()["detail"]
 
         return _patch
@@ -286,7 +304,7 @@ class TestPatchPathValidation:
         valid = tmp_path / "new_library"
         valid.mkdir()
 
-        patch_refused({"metadata_provider": "igdb", "LIBRARY_PATH": str(valid), "ROMS_PATH": ""})
+        patch_refused({"delete_original_on_upload": True, "LIBRARY_PATH": str(valid), "ROMS_PATH": ""})
 
     def test_every_value_is_checked_before_the_first_write(self, monkeypatch):
         """A UNC value is judged against the configured roots, so a write between
@@ -304,6 +322,148 @@ class TestPatchPathValidation:
 
         assert roots_seen == ["old", "old"]
         assert state == {"SOFTWARE_PATH": "new", "MEDIA_PATH": "other"}
+
+
+# ---------------------------------------------------------------------------
+# owner_only keys, refused values and typed reads
+# ---------------------------------------------------------------------------
+
+
+_OWNER_ONLY_UPDATES = {
+    "PIN_PEPPER": "pepper",
+    "THEGAMESDB_API_KEY": "key",
+    "AI_API_KEY": "key",
+    "IGDB_CLIENT_ID": "client-id",
+    "IGDB_CLIENT_SECRET": "client-secret",
+    "igdb_access_token": "token",
+    "igdb_access_token_expires_at": "1",
+    "metadata_provider": "igdb",
+    "metadata_fetch_enabled": True,
+}
+
+
+class TestOwnerOnlyKeys:
+    def test_registry_marks_exactly_these_keys_owner_only(self):
+        from backend.service.utils.settings import SETTINGS
+
+        assert {key for key, spec in SETTINGS.items() if spec.owner_only} == set(_OWNER_ONLY_UPDATES)
+
+    @pytest.mark.parametrize(("key", "value"), list(_OWNER_ONLY_UPDATES.items()))
+    def test_non_owner_gets_403_and_nothing_is_written(self, stored_settings, key, value):
+        resp = stored_settings.patch({key: value})
+
+        assert resp.status_code == 403, resp.text
+        assert resp.json()["detail"] == "Only the owner can change this setting."
+        assert stored_settings.writes == []
+
+    def test_owner_check_runs_before_any_validation(self, stored_settings):
+        resp = stored_settings.patch({"not_a_setting": "x", "ROMS_PATH": "", "THEGAMESDB_API_KEY": "a\nb"})
+
+        assert resp.status_code == 403, resp.text
+        assert stored_settings.writes == []
+
+    def test_mixed_batch_with_one_refused_key_writes_nothing(self, stored_settings, tmp_path):
+        resp = stored_settings.patch({"delete_media_on_removal": True, "ROMS_PATH": str(tmp_path), "AI_API_KEY": "key"})
+
+        assert resp.status_code == 403, resp.text
+        assert stored_settings.writes == []
+        assert stored_settings.state == stored_settings.before
+
+    def test_owner_can_write_every_writable_owner_only_key(self, stored_settings):
+        from backend.service.utils.settings import SETTINGS
+
+        updates = {key: value for key, value in _OWNER_ONLY_UPDATES.items() if SETTINGS[key].writable}
+
+        resp = stored_settings.patch(updates, owner=True)
+
+        assert resp.status_code == 200, resp.text
+        assert dict(stored_settings.writes) == updates
+
+
+class TestRefusedWrites:
+    def test_unknown_key_is_422_and_nothing_is_written(self, stored_settings):
+        resp = stored_settings.patch({"delete_media_on_removal": True, "not_a_setting": "x"}, owner=True)
+
+        assert resp.status_code == 422, resp.text
+        assert "not_a_setting" in resp.json()["detail"]
+        assert stored_settings.writes == []
+
+    @pytest.mark.parametrize("value", ["a\nPIN_PEPPER=x", "a\r", "a\x00", "a\tb", "a b"])
+    def test_control_characters_are_refused_before_any_write(self, stored_settings, value):
+        resp = stored_settings.patch({"delete_media_on_removal": True, "THEGAMESDB_API_KEY": value}, owner=True)
+
+        assert resp.status_code == 422, resp.text
+        assert stored_settings.writes == []
+
+    def test_boolean_secret_saves_nothing_else_in_the_batch(self, stored_settings, tmp_path):
+        resp = stored_settings.patch(
+            {"ROMS_PATH": str(tmp_path / "new"), "delete_media_on_removal": True, "THEGAMESDB_API_KEY": True},
+            owner=True,
+        )
+
+        assert resp.status_code == 422, resp.text
+        assert stored_settings.writes == []
+        assert stored_settings.state == stored_settings.before
+
+    def test_pin_pepper_route_refuses_control_characters(self, http_client, monkeypatch):
+        from backend.service.utils import env_secrets
+
+        c, db, app = http_client
+        monkeypatch.setattr(env_secrets, "get_env_secret", lambda key: "")
+        set_calls: list = []
+        monkeypatch.setattr(env_secrets, "set_env_secret", lambda key, value: set_calls.append((key, value)))
+        _set_active_user(app, _make_user(db, is_owner=True))
+
+        resp = c.patch("/api/v1/settings/pin-pepper", json={"pepper": "a\nMEDIA_PATH=x"})
+
+        assert resp.status_code == 422, resp.text
+        assert set_calls == []
+
+
+class TestTypedReads:
+    @pytest.mark.parametrize(
+        "key",
+        [
+            "delete_media_on_removal",
+            "delete_original_on_upload",
+            "metadata_fetch_enabled",
+            "reset_db",
+            "ALLOW_NETWORK_ACCESS",
+        ],
+    )
+    def test_string_false_reads_as_false(self, monkeypatch, key):
+        import backend.service.utils.settings as settings_state
+
+        monkeypatch.setattr(settings_state, "_state", {key: "false"})
+
+        assert settings_state.get(key, False) is False
+
+    def test_int_setting_parses_or_falls_back_to_the_default(self, monkeypatch):
+        import backend.service.utils.settings as settings_state
+
+        monkeypatch.setattr(settings_state, "_state", {"UPLOAD_MAX_BYTES": "12"})
+        assert settings_state.get("UPLOAD_MAX_BYTES", 5) == 12
+
+        monkeypatch.setattr(settings_state, "_state", {"UPLOAD_MAX_BYTES": "lots"})
+        assert settings_state.get("UPLOAD_MAX_BYTES", 5) == 5
+
+    def test_routes_and_delete_choice_read_string_false_as_false(self, http_client, monkeypatch):
+        import backend.core.settings as core_settings
+        import backend.service.utils.settings as settings_state
+        from backend.api.routes import settings as settings_routes
+        from backend.service.media.delete import should_delete_media
+
+        c, db, app = http_client
+        stored = {"delete_media_on_removal": "false", "delete_original_on_upload": "false"}
+        monkeypatch.setattr(settings_state, "_state", dict(stored))
+        monkeypatch.setattr(settings_routes, "get_settings", lambda: settings_state)
+        monkeypatch.setattr(core_settings, "get_settings", lambda: settings_state)
+        _set_active_user(app, _make_user(db, is_owner=True))
+        expected = {"delete_media_on_removal": False, "delete_original_on_upload": False}
+
+        assert c.get("/api/v1/settings/library-defaults").json() == expected
+        assert c.get("/api/v1/settings").json() == expected
+        assert should_delete_media(None) is False
 
 
 class TestMetadataFetchEnabledSetting:

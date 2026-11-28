@@ -25,7 +25,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
-from typing import Optional
+from typing import Literal, NamedTuple, Optional
 
 from dotenv import load_dotenv
 from sqlalchemy.orm import Session
@@ -43,13 +43,52 @@ def _get_project_root() -> Path:
 
 _PROJECT_ROOT: Path = _get_project_root()
 
+
+class Setting(NamedTuple):
+    """One settings key. Only *writable* keys are accepted by PATCH /api/v1/settings."""
+
+    type: Literal["str", "bool", "int", "path", "list", "dict"]
+    owner_only: bool = False
+    writable: bool = False
+
+    @property
+    def is_path(self) -> bool:
+        return self.type == "path"
+
+
+# Every settings and .env secret key the app knows, apart from the per-emulator
+# sandbox_{slug}_{field} booleans. Secrets and what depends on them are owner only.
+SETTINGS: dict[str, Setting] = {
+    **dict.fromkeys(
+        ("LIBRARY_PATH", "SOFTWARE_PATH", "MEDIA_PATH", "OS_PATH", "ROMS_PATH", "PROFILES_PATH"),
+        Setting("path", writable=True),
+    ),
+    "PIN_PEPPER": Setting("str", owner_only=True),
+    "THEGAMESDB_API_KEY": Setting("str", owner_only=True, writable=True),
+    "AI_API_KEY": Setting("str", owner_only=True, writable=True),
+    "IGDB_CLIENT_ID": Setting("str", owner_only=True, writable=True),
+    "IGDB_CLIENT_SECRET": Setting("str", owner_only=True, writable=True),
+    "igdb_access_token": Setting("str", owner_only=True),
+    "igdb_access_token_expires_at": Setting("int", owner_only=True),
+    "metadata_provider": Setting("str", owner_only=True, writable=True),
+    "metadata_fetch_enabled": Setting("bool", owner_only=True, writable=True),
+    "delete_media_on_removal": Setting("bool", writable=True),
+    "delete_original_on_upload": Setting("bool", writable=True),
+    "launch_history_retention": Setting("str", writable=True),
+    "suppress_confirmations": Setting("list", writable=True),
+    "reset_db": Setting("bool"),
+    "ALLOW_NETWORK_ACCESS": Setting("bool"),
+    "rating_ordinals": Setting("dict"),
+    "UPLOAD_MAX_BYTES": Setting("int"),
+    "UPLOAD_CHUNK_MAX_BYTES": Setting("int"),
+    "UPLOAD_TMP_TTL_SECONDS": Setting("int"),
+}
+
+# Path keys, whose values are resolved to absolute paths at load time.
+PATH_KEYS: tuple[str, ...] = tuple(key for key, spec in SETTINGS.items() if spec.is_path)
+
 _DEFAULTS: dict = {
-    "LIBRARY_PATH": "",
-    "SOFTWARE_PATH": "",
-    "MEDIA_PATH": "",
-    "OS_PATH": "",
-    "ROMS_PATH": "",
-    "PROFILES_PATH": "",
+    **dict.fromkeys(PATH_KEYS, ""),
     "suppress_confirmations": [],
     "reset_db": False,
     "delete_media_on_removal": False,
@@ -64,18 +103,6 @@ _DEFAULTS: dict = {
     # unbounded behaviour. See models/settings.py LaunchHistoryRetention.
     "launch_history_retention": "never",
 }
-
-# Path keys whose values are resolved to absolute paths at load time.
-_PATH_KEYS: frozenset[str] = frozenset(
-    {
-        "LIBRARY_PATH",
-        "SOFTWARE_PATH",
-        "MEDIA_PATH",
-        "OS_PATH",
-        "ROMS_PATH",
-        "PROFILES_PATH",
-    }
-)
 
 _PATH_DEFAULTS: dict[str, str] = {
     "LIBRARY_PATH": str((_PROJECT_ROOT / "library").resolve()),
@@ -144,7 +171,7 @@ def init() -> None:
     # Resolve relative path values against project root so all downstream
     # consumers always receive absolute paths regardless of how the value
     # originally reached settings.
-    for _pkey in _PATH_KEYS:
+    for _pkey in PATH_KEYS:
         _pval = state.get(_pkey)
         if _pval and isinstance(_pval, str):
             _pp = Path(_pval)
@@ -159,7 +186,7 @@ def init() -> None:
     # os.getenv() at call time. settings values are already in state;
     # these .env values take precedence when non-empty.
     _env: dict[str, str] = {}
-    for _pkey in _PATH_KEYS:
+    for _pkey in PATH_KEYS:
         _env[_pkey] = os.getenv(_pkey, "")
     state["_env"] = _env
 
@@ -207,12 +234,24 @@ def _require_init() -> dict:
 
 
 def get(key: str, default=None):
-    """Return a settings value from the module-level state.
+    """Return a settings value from the module-level state, as its registry type.
+
+    A stored bool that is not a real boolean, or an int that does not parse,
+    reads as the key's default.
 
     Raises:
         RuntimeError: If init() has not been called.
     """
-    return _require_init().get(key, default)
+    value = _require_init().get(key, default)
+    kind = SETTINGS[key].type if key in SETTINGS else None
+    if kind == "bool" and not isinstance(value, bool):
+        return _DEFAULTS.get(key, default)
+    if kind == "int":
+        try:
+            return int(value)
+        except TypeError, ValueError, OverflowError:
+            return _DEFAULTS.get(key, default)
+    return value
 
 
 def set_flag(key: str, value) -> None:
@@ -260,7 +299,7 @@ def is_suppressed(suppression_id: str) -> bool:
 
 
 def set_paths(values: dict[str, str]) -> None:
-    """Write path values (keys from ``_PATH_KEYS``) to settings and update state.
+    """Write path values (keys from ``PATH_KEYS``) to settings and update state.
 
     Every value is checked before any is written, so UNC values are all judged
     against the roots configured before this call.
@@ -276,8 +315,8 @@ def set_paths(values: dict[str, str]) -> None:
     state = _require_init()
     checked: dict[str, str] = {}
     for key, value in values.items():
-        if key not in _PATH_KEYS:
-            raise ValueError(f"'{key}' is not a recognised path key. Valid path keys: {', '.join(sorted(_PATH_KEYS))}")
+        if key not in PATH_KEYS:
+            raise ValueError(f"'{key}' is not a recognised path key. Valid path keys: {', '.join(sorted(PATH_KEYS))}")
         if key == "LIBRARY_PATH" and not value.strip():
             raise ValueError("LIBRARY_PATH cannot be blank.")
         if value:
@@ -360,7 +399,7 @@ def validate_configured_paths() -> None:
     _log = _logging.getLogger(__name__)
     state = _require_init()
     warnings: list[str] = []
-    for key in sorted(_PATH_KEYS):
+    for key in sorted(PATH_KEYS):
         val = state.get(key, "") or ""
         if not val:
             msg = f"{key} is not configured"

@@ -66,6 +66,19 @@ class TestSetEnvSecretDisallowedKey:
         assert after == before
 
 
+class TestSetEnvSecretControlCharacters:
+    @pytest.mark.parametrize("value", ["a\nB=1", "a\r", "a\x00", "a\x85", "a ", "a\ud800"])
+    def test_raises_before_any_write(self, isolated_env, value):
+        env_file, env_secrets_mod = isolated_env
+        original = "PIN_PEPPER=old_pepper\n"
+        env_file.write_text(original, encoding="utf-8")
+
+        with pytest.raises(ValueError, match="control characters"):
+            env_secrets_mod.set_env_secret("THEGAMESDB_API_KEY", value)
+
+        assert env_file.read_text(encoding="utf-8") == original
+
+
 # INTEGRATION TEST NEEDED: set_env_secret is read-modify-write with no lock,
 # so two concurrent settings PATCHes writing different keys can have the
 # second rename clobber the first key's line. Needs real concurrent requests

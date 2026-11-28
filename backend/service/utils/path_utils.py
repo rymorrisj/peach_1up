@@ -102,7 +102,6 @@ _DEVICE_PREFIXES = ("//?/", "//./", "/??/")
 # "C:foo" or bare "C:": relative to drive C's per-process current directory,
 # so its meaning depends on hidden process state.
 _DRIVE_RELATIVE_RE = re.compile(r"^[a-zA-Z]:(?![\\/])")
-_ROOT_SETTING_KEYS = ("LIBRARY_PATH", "SOFTWARE_PATH", "MEDIA_PATH", "OS_PATH", "ROMS_PATH", "PROFILES_PATH")
 
 
 def _configured_unc_roots() -> list[PureWindowsPath]:
@@ -111,7 +110,7 @@ def _configured_unc_roots() -> list[PureWindowsPath]:
     try:
         from backend.service.utils import settings as _s
 
-        values = [_s.get(key, "") or "" for key in _ROOT_SETTING_KEYS]
+        values = [_s.get(key, "") or "" for key in _s.PATH_KEYS]
     except RuntimeError:
         return []
     return [PureWindowsPath(ntpath.normpath(v)) for v in values if v]
@@ -212,10 +211,11 @@ def allowed_browse_roots() -> list[Path]:
     import string
 
     from backend.core.settings import get_settings
+    from backend.service.utils.settings import PATH_KEYS
 
     svc = get_settings()
     roots: list[Path] = []
-    for key in ("LIBRARY_PATH", "SOFTWARE_PATH", "MEDIA_PATH", "OS_PATH", "ROMS_PATH", "PROFILES_PATH"):
+    for key in PATH_KEYS:
         val = svc.get(key, "") or ""
         if val:
             try:

@@ -8,29 +8,13 @@ from sqlalchemy.orm import Session
 from backend.core.database import get_db
 from backend.core.dependencies import require_permission
 from backend.core.settings import get_settings
-from backend.models.settings import SettingsPatch
+from backend.models.settings import LAUNCH_HISTORY_RETENTION_VALUES, SettingsPatch
 from backend.models.user import UserItem
+from backend.service.utils.env_secrets import check_env_value
 from backend.service.utils.path_utils import normalise_path
+from backend.service.utils.settings import PATH_KEYS, SETTINGS
 
 router = APIRouter(prefix="/api/v1/settings", tags=["settings"])
-
-_ALL_PATH_KEYS = {
-    "LIBRARY_PATH",
-    "SOFTWARE_PATH",
-    "MEDIA_PATH",
-    "OS_PATH",
-    "ROMS_PATH",
-    "PROFILES_PATH",
-}
-
-_LIBRARY_KEY_MAP: dict[str, str] = {
-    "library_path": "LIBRARY_PATH",
-    "software_path": "SOFTWARE_PATH",
-    "media_path": "MEDIA_PATH",
-    "os_path": "OS_PATH",
-    "roms_path": "ROMS_PATH",
-    "profiles_path": "PROFILES_PATH",
-}
 
 
 class PathValidationResult(BaseModel):
@@ -77,58 +61,50 @@ _SENSITIVE_KEYS = {
 # because changing it requires re-hashing the owner PIN (see patch_pin_pepper).
 _ENV_SECRET_KEYS = {"THEGAMESDB_API_KEY", "AI_API_KEY", "IGDB_CLIENT_ID", "IGDB_CLIENT_SECRET"}
 
-# Writable through the generic PATCH below by the owner only, never by a
-# sub-account holding can_manage_settings, and only as a real JSON bool.
-# metadata_fetch_enabled gates every outbound metadata fetch and is turned on
-# only after the owner accepts the accuracy disclaimer in Settings.
-_OWNER_ONLY_BOOL_KEYS = {"metadata_fetch_enabled"}
 
-# The only keys a can_manage_settings user may write through the generic PATCH
-# endpoint. Anything not listed here is refused, notably ALLOW_NETWORK_ACCESS
-# (relaxes the network security boundary), reset_db (destructive), and any
-# rating_ordinals key (would silently reshape every user's content-rating cap).
-# PIN_PEPPER is handled by its own dedicated route and is intentionally absent.
-# Path keys and _ENV_SECRET_KEYS are each routed through their own dedicated
-# write path below (set_paths() / set_env_secret()) rather than written to
-# settings state raw. _OWNER_ONLY_BOOL_KEYS are allowlisted here and then
-# narrowed to the owner by _check_owner_only_bool_keys.
-_USER_WRITABLE_KEYS = (
-    _ALL_PATH_KEYS
-    | _ENV_SECRET_KEYS
-    | {
-        "suppress_confirmations",
-        "delete_media_on_removal",
-        "delete_original_on_upload",
-        "metadata_provider",
-        "launch_history_retention",
-    }
-    | _OWNER_ONLY_BOOL_KEYS
-)
+def _require_env_safe(key: str, value: str) -> None:
+    try:
+        check_env_value(key, value)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
 
 
-def _check_owner_only_bool_keys(updates: dict, active_user: UserItem) -> None:
-    """Refuse owner-only keys from non-owners (403) and non-bool values (422).
+def _check_owner_only_keys(updates: dict, active_user: UserItem) -> None:
+    """403 when a non-owner sends any owner_only key. Runs before any other check or write."""
+    if not active_user.is_owner and any(key in SETTINGS and SETTINGS[key].owner_only for key in updates):
+        raise HTTPException(status_code=403, detail="Only the owner can change this setting.")
 
-    Runs before any settings I/O, so a refused request writes nothing.
-    """
-    owner_only = sorted(set(updates) & _OWNER_ONLY_BOOL_KEYS)
-    if not owner_only:
-        return
-    if not active_user.is_owner:
+
+def _check_value(key: str, value) -> None:
+    """422 unless *value* suits the registry type of the writable setting *key*."""
+    kind = SETTINGS[key].type
+    if kind == "bool" and not isinstance(value, bool):
+        raise HTTPException(status_code=422, detail=f"{key} must be true or false.")
+    if kind in ("str", "path") and isinstance(value, bool):
+        raise HTTPException(status_code=422, detail=f"{key} must be a string.")
+    if kind == "path":
+        if value is None or not value.strip():
+            raise HTTPException(status_code=422, detail=f"{key} cannot be blank.")
+        try:
+            (_require_directory if key == "LIBRARY_PATH" else normalise_path)(value)
+        except (ValueError, OSError) as exc:
+            raise HTTPException(status_code=422, detail=f"{key}: {exc}")
+    elif key in _ENV_SECRET_KEYS:
+        _require_env_safe(key, value or "")
+    elif kind == "str" and value is None:
+        raise HTTPException(status_code=422, detail=f"{key} cannot be null.")
+    if key == "launch_history_retention" and value not in LAUNCH_HISTORY_RETENTION_VALUES:
         raise HTTPException(
-            status_code=403,
-            detail=f"Only the owner can change: {', '.join(owner_only)}.",
+            status_code=422,
+            detail=f"Invalid {key}: {value!r}. Expected one of {sorted(LAUNCH_HISTORY_RETENTION_VALUES)}.",
         )
-    for key in owner_only:
-        if not isinstance(updates[key], bool):
-            raise HTTPException(status_code=422, detail=f"{key} must be true or false.")
 
 
 @router.get("", response_model=dict)
 def get_all_settings(_: UserItem = require_permission("can_manage_settings")):
     svc = get_settings()
     state = svc._require_init()
-    return {k: v for k, v in state.items() if not k.startswith("_") and k.upper() not in _SENSITIVE_KEYS}
+    return {k: svc.get(k) for k in state if not k.startswith("_") and k.upper() not in _SENSITIVE_KEYS}
 
 
 class LibraryDefaultsResult(BaseModel):
@@ -155,6 +131,7 @@ def get_library_defaults(_: UserItem = require_permission("can_manage_game")):
 
 @router.patch("")
 def patch_settings(body: SettingsPatch, active_user: UserItem = require_permission("can_manage_settings")):
+    _check_owner_only_keys(body.updates, active_user)
     if "PIN_PEPPER" in body.updates:
         raise HTTPException(
             status_code=400,
@@ -162,35 +139,21 @@ def patch_settings(body: SettingsPatch, active_user: UserItem = require_permissi
             "not the generic settings endpoint, changing it requires re-hashing "
             "the owner PIN and invalidating sub-account PINs.",
         )
-    disallowed = sorted(set(body.updates) - _USER_WRITABLE_KEYS)
+    unknown = sorted(set(body.updates) - set(SETTINGS))
+    if unknown:
+        raise HTTPException(status_code=422, detail=f"Unknown settings: {', '.join(unknown)}.")
+    # Notably ALLOW_NETWORK_ACCESS (network boundary), reset_db (destructive) and
+    # rating_ordinals (every user's content cap) are known but never writable here.
+    disallowed = sorted(key for key in body.updates if not SETTINGS[key].writable)
     if disallowed:
         raise HTTPException(
             status_code=403,
             detail=f"These settings cannot be changed here: {', '.join(disallowed)}.",
         )
-    _check_owner_only_bool_keys(body.updates, active_user)
-    if "launch_history_retention" in body.updates:
-        from backend.models.settings import LAUNCH_HISTORY_RETENTION_VALUES
-
-        value = body.updates["launch_history_retention"]
-        if value not in LAUNCH_HISTORY_RETENTION_VALUES:
-            raise HTTPException(
-                status_code=422,
-                detail=(
-                    "Invalid launch_history_retention: "
-                    f"{value!r}. Expected one of {sorted(LAUNCH_HISTORY_RETENTION_VALUES)}."
-                ),
-            )
-    paths = {key: value for key, value in body.updates.items() if key in _ALL_PATH_KEYS}
-    for key, value in paths.items():
-        if isinstance(value, bool):
-            raise HTTPException(status_code=422, detail=f"{key} must be a path string.")
-        if value is None or not value.strip():
-            raise HTTPException(status_code=422, detail=f"{key} cannot be blank.")
-        try:
-            (_require_directory if key == "LIBRARY_PATH" else normalise_path)(value)
-        except (ValueError, OSError) as exc:
-            raise HTTPException(status_code=422, detail=f"{key}: {exc}")
+    # Every key is checked before the first write, so a refused batch writes nothing.
+    for key, value in body.updates.items():
+        _check_value(key, value)
+    paths = {key: value for key, value in body.updates.items() if SETTINGS[key].is_path}
     svc = get_settings()
     svc.set_paths(paths)
     for key, value in body.updates.items():
@@ -261,6 +224,7 @@ def patch_pin_pepper(
 
     current_pepper = get_env_secret("PIN_PEPPER")
     new_pepper = body.pepper or ""
+    _require_env_safe("PIN_PEPPER", new_pepper)
 
     if new_pepper == current_pepper:
         return {"pepper_enabled": bool(new_pepper), "owner_rehashed": False, "sub_accounts_reset": []}
@@ -341,14 +305,7 @@ def get_first_run_status(request: Request, db: Session = Depends(get_db)):
         "first_run_complete": first_run_complete,
         "owner_exists": owner_exists,
         "emulators": svc.compute_setup_status(),
-        "paths": {
-            "library_path": svc.get("LIBRARY_PATH") or None,
-            "software_path": svc.get("SOFTWARE_PATH") or None,
-            "media_path": svc.get("MEDIA_PATH") or None,
-            "os_path": svc.get("OS_PATH") or None,
-            "roms_path": svc.get("ROMS_PATH") or None,
-            "profiles_path": svc.get("PROFILES_PATH") or None,
-        },
+        "paths": {key.lower(): svc.get(key) or None for key in PATH_KEYS},
         "path_warnings": getattr(request.app.state, "path_warnings", []),
     }
 
@@ -368,9 +325,8 @@ def set_library_path(body: LibraryPathBody, _: UserItem = require_permission("ca
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
-    settings_key = _LIBRARY_KEY_MAP[body.key]
     svc = get_settings()
-    svc.set_path(settings_key, str(resolved))
+    svc.set_path(body.key.upper(), str(resolved))
 
     return {"key": body.key, "path": str(resolved)}
 
