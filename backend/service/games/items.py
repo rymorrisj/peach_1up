@@ -28,7 +28,7 @@ from backend.service.media.file_cleanup import leaf_media_targets, remove_leaf_m
 from backend.service.utils.confirmation_tokens import REJECTED_DETAIL, delete_binding
 from backend.service.utils.confirmation_tokens import consume as _consume
 from backend.service.utils.file_types import is_drive_image, file_type_from_path, resolve_media_file_from_directory
-from backend.service.utils.path_utils import library_root, normalise_path, resolve_under
+from backend.service.utils.path_utils import is_within_roots, library_root, normalise_path, resolve_under
 from backend.service.utils.slug_generator import generate_collection_slug, slugify, unique_slug
 
 if TYPE_CHECKING:
@@ -217,7 +217,7 @@ def _rewrite_paths_after_folder_rename(
             continue
         try:
             field_path = Path(val)
-            if field_path == old_root or field_path.is_relative_to(old_root):
+            if is_within_roots(field_path, [old_root]):
                 row[field] = str(new_root / field_path.relative_to(old_root))
         except (ValueError, TypeError) as exc:
             log.warning(

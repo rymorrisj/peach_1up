@@ -23,6 +23,7 @@ from sqlalchemy.orm import Session
 from backend.core.logger import get_logger
 from backend.models.game import GameItem
 from backend.service.games import items as lib_svc
+from backend.service.utils.path_utils import is_within_roots
 
 logger = get_logger(__name__)
 
@@ -117,7 +118,7 @@ def find_adoptable_folder(
         logger.info("Upload not adopted: matches span several folders or repeat a file")
         return None
     staging = staging_dir.resolve()
-    if folder == staging or folder.is_relative_to(staging):
+    if is_within_roots(folder, [staging]):
         return None
     if not _is_direct_child(folder, games_root):
         return None

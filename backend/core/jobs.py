@@ -11,13 +11,26 @@ history. Thread-safe: background tasks mutate jobs from a worker thread while th
 
 from __future__ import annotations
 
+import errno
+import shutil
 import threading
 import time
 import uuid
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, Literal
+
+import httpx2
+from fastapi import HTTPException
+from sqlalchemy.orm import Session
+
+from backend.core.logger import get_logger
 
 if TYPE_CHECKING:
     from backend.models.user import UserItem
+    from backend.service.uploads.core import ReassembledUpload
+
+logger = get_logger(__name__)
 
 JobKind = Literal["upload", "scan", "metadata_apply"]
 JobStatus = Literal["processing", "cancelling", "done", "error", "cancelled"]
@@ -36,6 +49,7 @@ _owners: dict[str, int] = {}
 # Finished (done/error/cancelled) jobs linger this long so the UI can show the
 # final state and the user can open/dismiss it, then they're swept to bound memory.
 _RETAIN_SECONDS = 3600.0
+_WINDOWS_DISK_FULL = 112
 
 
 def create(kind: JobKind, message: str = "", *, user_id: int, meta: dict[str, Any] | None = None) -> str:
@@ -171,3 +185,95 @@ def _sweep_locked(now: float) -> None:
         _jobs.pop(jid, None)
         _cancel_events.pop(jid, None)
         _owners.pop(jid, None)
+
+
+@contextmanager
+def discard_on_failure(reasm: ReassembledUpload, db: Session) -> Iterator[None]:
+    """Finalize guard: on failure roll *db* back, remove the reassembled bytes, re-raise."""
+    try:
+        yield
+    except Exception:
+        db.rollback()
+        shutil.rmtree(reasm.dest_dir, ignore_errors=True)
+        raise
+
+
+def run_job(
+    job_id: str,
+    label: str,
+    work: Callable[[Session], dict],
+    *,
+    on_failure: Callable[[], None] | None = None,
+    expected: Mapping[type[Exception], str] | None = None,
+) -> None:
+    """BackgroundTask body: run *work* (returns the result dict) on its own DB
+    session and report into the job, never raising. A failure reaches the job
+    only as a fixed message, an *expected* type's own or classify_error's, with
+    the full exception logged server side. *on_failure* runs before the fail."""
+    from backend.core.database import get_engine
+
+    db = Session(get_engine())
+    try:
+        result = work(db)
+        complete(job_id, result=result, message=f'Added "{result.get("title", label)}".')
+    except Exception as exc:  # A background task must not raise: every failure is reported on the job.
+        db.rollback()
+        message = next((m for kind, m in (expected or {}).items() if isinstance(exc, kind)), None)
+        if message is None:
+            logger.exception("Background %s failed: job=%s", label, job_id)
+            message = classify_error(exc, "The server")[1]
+        else:
+            logger.info("Background %s skipped: job=%s reason=%s", label, job_id, type(exc).__name__)
+        if on_failure is not None:
+            on_failure()
+        fail(job_id, message)
+    finally:
+        db.close()
+
+
+def classify_error(exc: BaseException, provider: str) -> tuple[str, str]:
+    """(code, message) naming the real reason *exc* stopped an apply.
+
+    Codes: cancelled, provider_error, network_error, asset_rejected,
+    time_budget_exceeded, disk_full, permission_error, storage_error,
+    conflict, cover_rejected, lock_lost, game_not_found, apply_failed,
+    internal_error.
+    """
+    # Imported here so core does not load the service layer at import time.
+    from backend.service.games import media_link
+    from backend.service.utils.asset_fetch import AssetFetchFailure
+
+    if isinstance(exc, media_link.ApplyFailure):
+        return exc.code, exc.message
+    if isinstance(exc, AssetFetchFailure):
+        if exc.kind == "time_budget":
+            minutes = int(media_link.ACCEPT_ALL_TIME_BUDGET_SECONDS // 60)
+            return "time_budget_exceeded", f"Stopped after the {minutes} minute time limit. Nothing was added."
+        if exc.kind == "upstream":
+            return "provider_error", f"{provider} server returned {exc.upstream_status}. Nothing was added."
+        return "network_error", f"Could not resolve the {provider} server. Nothing was added."
+    if isinstance(exc, HTTPException):
+        detail = exc.detail if isinstance(exc.detail, str) else "The apply was refused."
+        if exc.status_code == 422:
+            return "asset_rejected", f"{detail} Nothing was added."
+        if exc.status_code == 409:
+            return "conflict", detail
+        if exc.status_code == 404:
+            return "game_not_found", "The game no longer exists."
+        if exc.status_code == 502:
+            return "provider_error", f"{provider} server sent an unusable response. Nothing was added."
+        return "apply_failed", detail
+    if isinstance(exc, httpx2.TimeoutException):
+        return "network_error", f"Timed out waiting for the {provider} server. Nothing was added."
+    if isinstance(exc, httpx2.RequestError):
+        return "network_error", f"Could not reach the {provider} server. Nothing was added."
+    if isinstance(exc, PermissionError):
+        return "permission_error", "Permission denied writing to the media folder. Nothing was added."
+    if isinstance(exc, OSError):
+        if exc.errno == errno.ENOSPC or getattr(exc, "winerror", None) == _WINDOWS_DISK_FULL:
+            return "disk_full", "The disk is full. Nothing was added."
+        return (
+            "storage_error",
+            f"A file operation failed ({errno.errorcode.get(exc.errno or 0, 'unknown')}). Nothing was added.",
+        )
+    return "internal_error", "Unexpected error. See the server log. Nothing was added."

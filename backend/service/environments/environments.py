@@ -269,7 +269,7 @@ def check_environment_item_health(environment: EnvironmentItem, db: Session) -> 
 
 def batch_health_check(db: Session) -> dict:
     """Live recompute over all user Environments, nothing persisted."""
-    environments = db.query(EnvironmentItem).filter(EnvironmentItem.is_system == False).all()  # noqa: E712
+    environments = db.query(EnvironmentItem).filter(EnvironmentItem.is_system.is_(False)).all()
     results = [
         {"id": environment.id, "is_present": compute_environment_presence(environment)} for environment in environments
     ]
@@ -286,7 +286,7 @@ def get_health_summary(db: Session) -> dict:
         load_catalog,
     )
 
-    user_environments = db.query(EnvironmentItem).filter(EnvironmentItem.is_system == False).all()  # noqa: E712
+    user_environments = db.query(EnvironmentItem).filter(EnvironmentItem.is_system.is_(False)).all()
     # Computed live (nothing persisted) so this always matches what
     # list_environment_items shows on the same page load, see
     # compute_environment_presence.
@@ -327,9 +327,7 @@ def get_health_summary(db: Session) -> dict:
     rom_total = len(rom_entries)
     rom_pack_slugs = {e["slug"] for e in rom_entries}
     rom_installed = (
-        db.query(RomPackItem)
-        .filter(RomPackItem.slug.in_(rom_pack_slugs), RomPackItem.is_present == True)  # noqa: E712
-        .count()
+        db.query(RomPackItem).filter(RomPackItem.slug.in_(rom_pack_slugs), RomPackItem.is_present.is_(True)).count()
         if rom_pack_slugs
         else 0
     )

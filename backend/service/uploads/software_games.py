@@ -48,7 +48,7 @@ def finalize_reassembled(reasm: cu.ReassembledUpload, domain_root: Path, db: Ses
     destination is removed here if ingest fails so a failed finalize never
     leaves an orphan under SOFTWARE_PATH.
     """
-    with cu.discard_on_failure(reasm, db):
+    with jobs.discard_on_failure(reasm, db):
         if reasm.kind == "file":
             from backend.service.utils.upload_utils import find_existing_duplicate
 
@@ -116,14 +116,14 @@ def finalize_reassembled(reasm: cu.ReassembledUpload, domain_root: Path, db: Ses
 
 
 def finalize_background(upload_id: str, domain_root: str, job_id: str) -> None:
-    """BackgroundTask entry (see cu.run_job), job messages are fixed."""
+    """BackgroundTask entry (see jobs.run_job), job messages are fixed."""
 
     def work(db: Session) -> dict:
         jobs.update(job_id, progress=0.0, message="Reassembling upload…")
         reasm = cu.reassemble(upload_id, Path(domain_root), job_id=job_id)
         return finalize_reassembled(reasm, Path(domain_root), db)
 
-    cu.run_job(job_id, "game upload", work, upload_id=upload_id, expected=EXPECTED_ERRORS)
+    jobs.run_job(job_id, "game upload", work, on_failure=lambda: cu.abort(upload_id), expected=EXPECTED_ERRORS)
 
 
 def _root() -> Path:

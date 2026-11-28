@@ -107,7 +107,7 @@ def _remove_one(leaf_id: int, raw: str, db: "Session") -> None:
     try:
         if _still_referenced(raw, db):
             return
-    except Exception as exc:  # noqa: BLE001, never delete on a failed check
+    except Exception as exc:  # Any failed reference check leaves use unknown, so keep the file.
         _log.warning("Kept disc cover %s, reference check failed: %s", path, exc)
         return
     try:

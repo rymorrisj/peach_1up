@@ -235,7 +235,7 @@ def import_background(
     job_id: str,
     delete_original: bool,
 ) -> None:
-    """BackgroundTask entry (see cu.run_job), job messages are fixed."""
+    """BackgroundTask entry (see jobs.run_job), job messages are fixed."""
     from backend.core import jobs
 
     source = Path(source_path)
@@ -254,4 +254,4 @@ def import_background(
         jobs.update(job_id, progress=0.6, message="Importing…")
         return upload_finalize.finalize_reassembled(reasm, root, db)
 
-    cu.run_job(job_id, "path import", work, expected=upload_finalize.EXPECTED_ERRORS)
+    jobs.run_job(job_id, "path import", work, expected=upload_finalize.EXPECTED_ERRORS)

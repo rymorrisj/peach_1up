@@ -278,21 +278,3 @@ class TestSandboxProcess:
 
         proc = SandboxProcess(pid=42, process_handle=None, thread_handle=None, args=[])
         assert proc.returncode is None
-
-
-# ---------------------------------------------------------------------------
-# Manual verification test, cannot run in automated CI
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.skip(
-    reason=(
-        "manual: requires a real emulator binary at DOSBOX_PATH and Windows 10/11. "
-        "Steps: (1) Call launch_under_job_object(dosbox_path, [], [], 'dos', 'PeachManualTest'). "
-        "(2) Verify process.pid > 0 and job.handle_is_open() is True. "
-        "(3) Call job.teardown() and verify the process is gone. "
-        "Expected: no RuntimeError; pid > 0; job active after launch; inactive after terminate."
-    )
-)
-def test_manual_launch_under_job_object_real_process():
-    pass

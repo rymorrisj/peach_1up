@@ -29,8 +29,8 @@ from backend.core.startup_tasks import (
 )
 from backend.service.launch.history import write_session_ends as _write_session_ends
 from backend.service.uploads import software_apps, software_games, software_media
-import backend.models.user  # noqa: F401, registers UserItem with SQLModel.metadata
-import backend.models.media_restriction  # noqa: F401, registers MediaRestriction with SQLModel.metadata
+import backend.models.user  # registers UserItem with SQLModel.metadata
+import backend.models.media_restriction  # registers MediaRestriction with SQLModel.metadata
 import backend.models.tag  # noqa: F401, registers Tag and EntityTag with SQLModel.metadata
 
 logger = get_logger(__name__)

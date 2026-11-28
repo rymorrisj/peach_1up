@@ -24,13 +24,10 @@ from __future__ import annotations
 import shutil
 import threading
 import time
-from collections.abc import Callable, Iterator, Mapping
-from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
 from fastapi import HTTPException, UploadFile
-from sqlalchemy.orm import Session
 
 from backend.core import jobs
 from backend.core.logger import get_logger
@@ -374,51 +371,6 @@ def abort(upload_id: str) -> None:
         session = _sessions.pop(upload_id, None)
     if session is not None:
         shutil.rmtree(session["dir"], ignore_errors=True)
-
-
-@contextmanager
-def discard_on_failure(reasm: ReassembledUpload, db: Session) -> Iterator[None]:
-    """Finalize guard: on failure roll *db* back, remove the reassembled bytes, re-raise."""
-    try:
-        yield
-    except Exception:
-        db.rollback()
-        shutil.rmtree(reasm.dest_dir, ignore_errors=True)
-        raise
-
-
-def run_job(
-    job_id: str,
-    label: str,
-    work: Callable[[Session], dict],
-    *,
-    upload_id: str | None = None,
-    expected: Mapping[type[Exception], str] | None = None,
-) -> None:
-    """BackgroundTask body: run *work* (returns the result dict) on its own DB
-    session and report into the job, never raising. A failure reaches the job
-    only as a fixed message, an *expected* type's own or classify_error's, with
-    the full exception logged server side. A failed job also drops *upload_id*."""
-    from backend.core.database import get_engine
-    from backend.service.games.accept_all_job import classify_error
-
-    db = Session(get_engine())
-    try:
-        result = work(db)
-        jobs.complete(job_id, result=result, message=f'Added "{result.get("title", label)}".')
-    except Exception as exc:  # noqa: BLE001, background tasks must not propagate
-        db.rollback()
-        message = next((m for kind, m in (expected or {}).items() if isinstance(exc, kind)), None)
-        if message is None:
-            logger.exception("Background %s failed: job=%s", label, job_id)
-            message = classify_error(exc, "The server")[1]
-        else:
-            logger.info("Background %s skipped: job=%s reason=%s", label, job_id, type(exc).__name__)
-        if upload_id is not None:
-            abort(upload_id)
-        jobs.fail(job_id, message)
-    finally:
-        db.close()
 
 
 def _discard(upload_id: str, session_dir: Path) -> None:

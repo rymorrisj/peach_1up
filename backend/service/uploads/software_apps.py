@@ -49,7 +49,7 @@ def finalize_reassembled(reasm: cu.ReassembledUpload, media_root: Path, db: Sess
     reassemble() created exclusively for this upload, so folder_owned=True
     on all of them (mirrors GameItemBundle's multi-disc "set" ingest)."""
     del media_root  # dest_dir under it is already resolved on reasm
-    with cu.discard_on_failure(reasm, db):
+    with jobs.discard_on_failure(reasm, db):
         title = reasm.title or reasm.dest_dir.name
         bundle = AppItemBundle(
             title=title,
@@ -90,14 +90,14 @@ def finalize_reassembled(reasm: cu.ReassembledUpload, media_root: Path, db: Sess
 
 
 def finalize_background(upload_id: str, media_root: str, job_id: str) -> None:
-    """BackgroundTask entry (see cu.run_job), job messages are fixed."""
+    """BackgroundTask entry (see jobs.run_job), job messages are fixed."""
 
     def work(db: Session) -> dict:
         jobs.update(job_id, progress=0.0, message="Reassembling upload…")
         reasm = cu.reassemble(upload_id, Path(media_root), job_id=job_id)
         return finalize_reassembled(reasm, Path(media_root), db)
 
-    cu.run_job(job_id, "app upload", work, upload_id=upload_id)
+    jobs.run_job(job_id, "app upload", work, on_failure=lambda: cu.abort(upload_id))
 
 
 def _root() -> Path:

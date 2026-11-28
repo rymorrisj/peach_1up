@@ -418,7 +418,6 @@ class TestTriggerScanJobTiming:
         import backend.core.database as database_mod
         from backend.api.routes import game_item_bundles
         from backend.core import jobs
-        from backend.service.games.accept_all_job import classify_error
 
         refusal = HTTPException(status_code=400, detail="Cannot find secret-game.iso, did you move or rename it?")
 
@@ -434,4 +433,4 @@ class TestTriggerScanJobTiming:
         job = jobs.get(job_id)
         assert job["status"] == "error"
         assert job["error"] == expected
-        assert job["meta"]["error"] == {"code": classify_error(refusal, "The server")[0], "message": expected}
+        assert job["meta"]["error"] == {"code": jobs.classify_error(refusal, "The server")[0], "message": expected}

@@ -12,17 +12,17 @@ init_settings()
 # at module level (directly, or transitively through routes/middleware that
 # call get_settings() at import time): get_settings() raises RuntimeError
 # if settings are not yet initialised. Hence the imports below are deliberately
-# not at the top of the file; each is noqa'd rather than reordered.
-from backend.core.logger import get_logger  # noqa: E402
+# not at the top of the file. pyproject.toml ignores E402 for this file.
+from backend.core.logger import get_logger
 
 logger = get_logger(__name__)
 
-from fastapi import Depends, FastAPI, HTTPException  # noqa: E402
-from fastapi.responses import FileResponse, Response  # noqa: E402
-from fastapi.requests import Request  # noqa: E402
-from fastapi.staticfiles import StaticFiles  # noqa: E402
-from sqlalchemy.orm import Session  # noqa: E402
-from starlette.staticfiles import NotModifiedResponse  # noqa: E402
+from fastapi import Depends, FastAPI, HTTPException
+from fastapi.responses import FileResponse, Response
+from fastapi.requests import Request
+from fastapi.staticfiles import StaticFiles
+from sqlalchemy.orm import Session
+from starlette.staticfiles import NotModifiedResponse
 
 
 def resource_path(relative: str) -> Path:
@@ -31,21 +31,21 @@ def resource_path(relative: str) -> Path:
     return Path(__file__).resolve().parent.parent / relative
 
 
-from backend.api.middleware.security import (  # noqa: E402
+from backend.api.middleware.security import (
     CSRFMiddleware,
     FirstRunGuardMiddleware,
     SecurityMiddleware,
     _LOCALHOST_ORIGINS,
     configure_cors,
 )
-from backend.api.middleware.request_logging import RequestLoggingMiddleware  # noqa: E402
-from backend.api.routes import ROUTERS  # noqa: E402
-from backend.core.lifespan import lifespan  # noqa: E402
-from backend.constants_generated import APP_VERSION  # noqa: E402
-from backend.core.database import get_db  # noqa: E402
-from backend.core.dependencies import get_active_user  # noqa: E402
-from backend.models.user import UserItem  # noqa: E402
-from backend.service.media.file_access import file_visible_to  # noqa: E402
+from backend.api.middleware.request_logging import RequestLoggingMiddleware
+from backend.api.routes import ROUTERS
+from backend.core.lifespan import lifespan
+from backend.constants_generated import APP_VERSION
+from backend.core.database import get_db
+from backend.core.dependencies import get_active_user
+from backend.models.user import UserItem
+from backend.service.media.file_access import file_visible_to
 
 app = FastAPI(
     title="Peach 1UP",

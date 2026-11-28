@@ -372,7 +372,6 @@ def _run_scan(directory: str, job_id: str | None = None, is_owner: bool = False)
     centre.
     """
     from backend.core.database import get_engine
-    from backend.service.games.accept_all_job import classify_error
     from backend.service.games.items import best_detect_path
     from backend.service.utils.detection import resolve_ps3_target
     from backend.service.utils.detection.formatscout_adapter import detect_media
@@ -470,12 +469,12 @@ def _run_scan(directory: str, job_id: str | None = None, is_owner: bool = False)
 
     except HTTPException as exc:
         logger.warning("Scan failed: %s", exc.detail)
-        error_code = classify_error(exc, "The server")[0]
+        error_code = jobs.classify_error(exc, "The server")[0]
         # The detail can name a file or game the triggering user may not see.
         error_msg = str(exc.detail) if is_owner else _SCAN_FAILED
     except Exception as exc:
         logger.exception("Scan failed")
-        error_code = classify_error(exc, "The server")[0]
+        error_code = jobs.classify_error(exc, "The server")[0]
         error_msg = "The scan failed. See the server log."
     finally:
         # Running/error state lives in the job itself now (core.jobs), there

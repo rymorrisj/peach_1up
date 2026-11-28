@@ -7,7 +7,8 @@ operation. This module is the single choke-point for that normalisation.
 
 import ntpath
 import re
-from pathlib import Path, PureWindowsPath
+from collections.abc import Sequence
+from pathlib import Path, PurePath, PureWindowsPath
 
 
 def safe_basename(filename: str, *, fallback: str = "upload") -> str:
@@ -89,7 +90,7 @@ def resolve_under(base: Path, *parts: str) -> Path:
         candidate = candidate / part
     resolved = candidate.resolve()
     base_resolved = base.resolve()
-    if not (resolved == base_resolved or resolved.is_relative_to(base_resolved)):
+    if not is_within_roots(resolved, [base_resolved]):
         raise ValueError(f"Resolved path '{resolved}' escapes base directory '{base_resolved}'.")
     return resolved
 
@@ -124,7 +125,7 @@ def _is_under_configured_root(path: str) -> bool:
     must not touch the filesystem: resolving an attacker-chosen UNC path is
     itself the NTLM leak MED-10 describes."""
     candidate = PureWindowsPath(ntpath.normpath(path))
-    return any(candidate == root or candidate.is_relative_to(root) for root in _configured_unc_roots())
+    return is_within_roots(candidate, _configured_unc_roots())
 
 
 def is_untrusted_remote_path(path: str) -> bool:
@@ -231,7 +232,7 @@ def allowed_browse_roots() -> list[Path]:
     return roots
 
 
-def is_within_roots(resolved: Path, roots: list[Path]) -> bool:
+def is_within_roots(resolved: PurePath, roots: Sequence[PurePath]) -> bool:
     return any(resolved.is_relative_to(r) for r in roots)
 
 

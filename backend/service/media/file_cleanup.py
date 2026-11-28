@@ -207,7 +207,7 @@ def remove_files(file_paths: Iterable[str], db: "Session") -> list[str]:
             if path_keys(raw) & referenced:
                 _log.info("Kept media file still in use: %s", resolved)
                 continue
-        except Exception as exc:  # noqa: BLE001, never delete on a failed check
+        except Exception as exc:  # Any failed reference check leaves use unknown, so keep the file.
             _log.warning("Kept media file %s, reference check failed: %s", resolved, exc)
             continue
         try:
@@ -266,6 +266,6 @@ def remove_leaf_media(targets: Iterable[tuple[str, bool]], root: Path, db: "Sess
                 resolved.unlink()
             removed.append(raw)
             _log.info("Deleted leaf media: %s", resolved)
-        except Exception as exc:  # noqa: BLE001, never delete on a failed check
+        except Exception as exc:  # Runs after the commit, so it must log and carry on, never raise.
             _log.warning("Could not delete leaf media %s: %s", resolved, exc)
     return removed
