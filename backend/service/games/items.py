@@ -123,7 +123,8 @@ def _folder_is_db_tracked(folder: Path, db: Session) -> bool:
     path_str = str(folder)
     if db.query(GameItem).filter(GameItem.folder_path == path_str).first() is not None:
         return True
-    return db.query(GameItem).filter(GameItem.file_path.like(path_str + "/%")).first() is not None
+    under = db.query(GameItem.file_path).filter(GameItem.file_path.startswith(path_str, autoescape=True))
+    return any(is_within_roots(Path(file_path), [folder]) for (file_path,) in under)
 
 
 def _reconcile_folder_to_slug(folder: Path, slug: str, db: Session, *, undo_stack: list | None = None) -> Path:

@@ -7,6 +7,7 @@
   raise _ItemAlreadyExists rather than creating a second DB record.
 """
 
+import sys
 from pathlib import Path
 
 import pytest
@@ -533,3 +534,36 @@ class TestAdoptSafety:
             assert exc_info.value.status_code == 400
 
         _require_direct_child(games_root / "doom", games_root)
+
+
+def _track_leaf_file(session, file_path: Path) -> None:
+    """A live leaf known only by file_path, with no owned folder_path."""
+    from backend.models.game import GameItem, GameItemBundle
+
+    bundle = GameItemBundle(title="Tracked", platform="dos", slug="tracked")
+    session.add(bundle)
+    session.flush()
+    session.add(GameItem(game_item_bundle_id=bundle.id, file_path=str(file_path)))
+    session.commit()
+
+
+class TestFolderIsDbTracked:
+    @pytest.mark.skipif(sys.platform != "win32", reason="backslash is a path separator on Windows only")
+    def test_matches_a_backslash_path_under_the_folder(self, tmp_path, mem_session):
+        from backend.service.games.items import _folder_is_db_tracked
+
+        folder = tmp_path / "doom"
+        _track_leaf_file(mem_session, folder / "disc.iso")
+
+        assert "\\" in str(folder / "disc.iso")
+        assert _folder_is_db_tracked(folder, mem_session)
+        assert not _folder_is_db_tracked(tmp_path / "doo", mem_session)
+
+    def test_like_wildcards_in_a_path_are_literal(self, tmp_path, mem_session):
+        from backend.service.games.items import _folder_is_db_tracked
+
+        _track_leaf_file(mem_session, tmp_path / "100%_games" / "disc.iso")
+
+        assert _folder_is_db_tracked(tmp_path / "100%_games", mem_session)
+        assert not _folder_is_db_tracked(tmp_path / "100%_game_", mem_session)
+        assert not _folder_is_db_tracked(tmp_path / "1%", mem_session)
