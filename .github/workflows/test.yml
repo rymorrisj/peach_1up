@@ -104,6 +104,9 @@ jobs:
       - name: Lint
         run: uv run --no-sync ruff check
 
+      - name: Check formatting
+        run: uv run --no-sync ruff format --check
+
       - name: Run pytest
         run: uv run --no-sync pytest --cov=backend --cov-report=term-missing
 
