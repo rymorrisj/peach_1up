@@ -17,17 +17,6 @@ from backend.service.utils.settings import SETTINGS
 router = APIRouter(prefix="/api/v1/settings", tags=["settings"])
 
 
-class PathValidationResult(BaseModel):
-    key: str
-    path: str
-    exists: bool
-    executable: bool
-
-
-class ValidateResponse(BaseModel):
-    results: list[PathValidationResult]
-
-
 class LibraryPathBody(BaseModel):
     key: Literal["library_path", "media_path", "os_path", "roms_path", "profiles_path"]
     path: str
@@ -286,11 +275,6 @@ def patch_pin_pepper(
         "owner_rehashed": owner_rehashed,
         "sub_accounts_reset": affected,
     }
-
-
-@router.post("/validate", response_model=ValidateResponse)
-def validate_paths():
-    return ValidateResponse(results=[])
 
 
 @router.get("/first-run-status")

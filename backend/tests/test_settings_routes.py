@@ -30,9 +30,12 @@ PIN hash. GET /owner-status is covered in test_owner_guard.py. Covers:
     - PATCH /pin-pepper's same-pepper no-op short-circuit, and a rotation
       with no existing owner pin_hash (owner_rehashed stays False, affected
       sub-accounts have pin_hash cleared and pin_required re-armed)
+    - PATCH /pin-pepper rollback: a failed commit restores an old pepper that
+      is over the length limit, without a second error
 
-get_env_secret/set_env_secret are monkeypatched, never the real .env, whose
-contents are machine-specific and must not be read or mutated here.
+The real .env, whose contents are machine-specific, is never read or mutated:
+get_env_secret/set_env_secret are monkeypatched, or run against the throwaway
+file from test_env_secrets.py's isolated_env fixture.
 
 Nothing here runs init_settings(), a DB/.env-backed boot step. Tests that
 reach backend.core.settings.get_settings() monkeypatch it.
@@ -41,6 +44,8 @@ reach backend.core.settings.get_settings() monkeypatch it.
 from types import SimpleNamespace
 
 import pytest
+
+from backend.tests.test_env_secrets import isolated_env  # noqa: F401, shared fixture
 
 
 @pytest.fixture
@@ -707,3 +712,27 @@ class TestPatchPinPepper:
         db.refresh(sub)
         assert sub.pin_hash is None
         assert sub.pin_required is True
+
+    def test_failed_commit_restores_an_over_length_old_pepper(self, http_client, isolated_env, monkeypatch):  # noqa: F811
+        env_file, env_secrets = isolated_env
+        old_pepper = "p" * (env_secrets.MAX_SECRET_LENGTH + 1)
+        env_file.write_text(f"PIN_PEPPER={old_pepper}\n", encoding="utf-8")
+
+        c, db, app = http_client
+        owner = _make_user(db, name="Owner", is_owner=True)
+        sub = _make_user(db, name="Sub", pin_hash="some-hash")
+        _set_active_user(app, owner)
+
+        def _fail_commit():
+            raise RuntimeError("simulated commit failure")
+
+        monkeypatch.setattr(db, "commit", _fail_commit)
+
+        # The commit error surfaces, not a length error from the restoring write.
+        with pytest.raises(RuntimeError, match="simulated commit failure"):
+            c.patch("/api/v1/settings/pin-pepper", json={"pepper": "new-pepper"})
+
+        assert env_file.read_text(encoding="utf-8") == f"PIN_PEPPER='{old_pepper}'\n"
+        assert env_secrets.get_env_secret("PIN_PEPPER") == old_pepper
+        db.refresh(sub)
+        assert sub.pin_hash == "some-hash"
