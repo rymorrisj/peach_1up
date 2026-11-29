@@ -1,7 +1,7 @@
 from pathlib import Path
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
@@ -12,7 +12,7 @@ from backend.models.settings import LAUNCH_HISTORY_RETENTION_VALUES, SettingsPat
 from backend.models.user import UserItem
 from backend.service.utils.env_secrets import check_env_value
 from backend.service.utils.path_utils import normalise_path
-from backend.service.utils.settings import PATH_KEYS, SETTINGS
+from backend.service.utils.settings import SETTINGS
 
 router = APIRouter(prefix="/api/v1/settings", tags=["settings"])
 
@@ -43,10 +43,9 @@ def _require_directory(path_str: str) -> Path:
     return resolved
 
 
-# Still "sensitive" in the sense of being scrubbed from GET-all, even though
-# none of the four live in settings any more, they're .env-backed (see
-# env_secrets.py). Kept as a real filter (not dead code) as defense in depth
-# in case a future source ever merges into `state`.
+# Scrubbed from GET-all. IGDB_ACCESS_TOKEN is stored in settings (as
+# igdb_access_token), so this filter is what hides it. The other five are
+# .env-backed (see env_secrets.py) and are listed as defense in depth.
 _SENSITIVE_KEYS = {
     "AI_API_KEY",
     "IGDB_ACCESS_TOKEN",
@@ -207,8 +206,8 @@ def patch_pin_pepper(
 
     Owner-only: this changes how every PIN in the system is hashed. The
     pepper is mixed directly into the hashed secret (see pin_hashing.py),
-    so any change automatically makes every existing hash fail to verify —
-    that's the desired clean break, but it must be handled deliberately
+    so any change automatically makes every existing hash fail to verify.
+    That's the desired clean break, but it must be handled deliberately
     here rather than left to surface as silent wrong-PIN lockouts:
 
     - The owner's own PIN is re-hashed immediately under the new pepper,
@@ -279,7 +278,7 @@ def patch_pin_pepper(
         # diverge (owner.pin_hash, still under current_pepper, would
         # otherwise never verify again).
         db.rollback()
-        set_env_secret("PIN_PEPPER", current_pepper)
+        set_env_secret("PIN_PEPPER", current_pepper, restoring=True)
         raise
 
     return {
@@ -295,20 +294,18 @@ def validate_paths():
 
 
 @router.get("/first-run-status")
-def get_first_run_status(request: Request, db: Session = Depends(get_db)):
+def get_first_run_status(db: Session = Depends(get_db)):
+    """Unauthenticated. Once setup is complete it carries only what routing needs."""
     from backend.models.settings import Settings as SettingsModel
 
-    svc = get_settings()
     row = db.get(SettingsModel, "first_run_complete")
-    first_run_complete = row is not None and row.value == "true"
-    owner_exists = db.query(UserItem).filter(UserItem.is_owner.is_(True)).count() > 0
+    if row is not None and row.value == "true":
+        return {"first_run_complete": True}
 
     return {
-        "first_run_complete": first_run_complete,
-        "owner_exists": owner_exists,
-        "emulators": svc.compute_setup_status(),
-        "paths": {key.lower(): svc.get(key) or None for key in PATH_KEYS},
-        "path_warnings": getattr(request.app.state, "path_warnings", []),
+        "first_run_complete": False,
+        "owner_exists": db.query(UserItem).filter(UserItem.is_owner.is_(True)).count() > 0,
+        "emulators": get_settings().compute_setup_status(),
     }
 
 

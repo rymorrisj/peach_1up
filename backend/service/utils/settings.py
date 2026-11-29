@@ -367,25 +367,12 @@ def compute_setup_status() -> list[dict]:
     for entry in load_catalog():
         if entry.get("install_type") == "rom_pack":
             continue
-        slug = entry["slug"]
-        name = entry.get("display_name", slug)
-        required = entry.get("required", False)
         try:
-            path = get_install_path(slug)
+            path = get_install_path(entry["slug"])
             available = path is not None and path.is_file()
-            path_str = str(path) if path else None
         except Exception:
             available = False
-            path_str = None
-        result.append(
-            {
-                "slug": slug,
-                "name": name,
-                "required": required,
-                "available": available,
-                "path": path_str,
-            }
-        )
+        result.append({"required": entry.get("required", False), "available": available})
     return result
 
 
@@ -400,26 +387,9 @@ def validate_configured_paths() -> None:
 
     _log = _logging.getLogger(__name__)
     state = _require_init()
-    warnings: list[str] = []
     for key in sorted(PATH_KEYS):
         val = state.get(key, "") or ""
         if not val:
-            msg = f"{key} is not configured"
-            warnings.append(msg)
-            _log.warning("Path configuration: %s", msg)
+            _log.warning("Path configuration: %s is not configured", key)
         elif not Path(val).exists():
-            msg = f"{key} points to a non-existent location: {val}"
-            warnings.append(msg)
-            _log.warning("Path configuration: %s", msg)
-    state["_path_warnings"] = warnings
-
-
-def get_path_warnings() -> list[str]:
-    """Return path validation warnings collected by ``validate_configured_paths()``.
-
-    Returns an empty list if ``validate_configured_paths()`` has not been called
-    or if all paths are valid.
-    """
-    if _state is None:
-        return []
-    return list(_state.get("_path_warnings", []))
+            _log.warning("Path configuration: %s points to a non-existent location: %s", key, val)

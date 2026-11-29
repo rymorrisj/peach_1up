@@ -37,6 +37,8 @@ _ENV_KEYS = frozenset(
 
 _dotenv_loaded = False
 
+MAX_SECRET_LENGTH = 1024
+
 # Control characters (CR, LF, NUL and the rest), Unicode line separators and lone surrogates.
 _UNSAFE_VALUE_RE = re.compile(r"[\x00-\x1f\x7f-\x9f  \ud800-\udfff]")
 
@@ -59,8 +61,10 @@ def _check_key(key: str) -> None:
         raise ValueError(f"'{key}' is not a recognised .env secret key.")
 
 
-def check_env_value(key: str, value: str) -> None:
-    """Raise ValueError if *value* could break out of its .env line."""
+def check_env_value(key: str, value: str, *, check_length: bool = True) -> None:
+    """Raise ValueError if *value* is too long or could break out of its .env line."""
+    if check_length and len(value) > MAX_SECRET_LENGTH:
+        raise ValueError(f"{key} must be at most {MAX_SECRET_LENGTH} characters.")
     if _UNSAFE_VALUE_RE.search(value):
         raise ValueError(f"{key} must not contain line breaks or other control characters.")
 
@@ -72,16 +76,17 @@ def get_env_secret(key: str) -> str:
     return os.getenv(key, "") or ""
 
 
-def set_env_secret(key: str, value: str) -> None:
+def set_env_secret(key: str, value: str, *, restoring: bool = False) -> None:
     """Persist *value* for *key* into .env and the current process environment.
 
     Rewrites .env line-by-line, preserving every other line (comments, blank
     lines, unrelated vars) and replacing or appending only the target key's
     line. Atomic via temp file + rename, mirroring the write pattern
-    settings.yaml used before secrets moved here.
+    settings.yaml used before secrets moved here. *restoring* writes back an
+    already stored value, which may predate the length limit.
     """
     _check_key(key)
-    check_env_value(key, value)
+    check_env_value(key, value, check_length=not restoring)
     _ensure_loaded()
 
     # load_dotenv() expands "${" even inside quotes, and a final backslash would escape the closing quote.

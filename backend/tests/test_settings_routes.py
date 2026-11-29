@@ -19,6 +19,10 @@ PIN hash. GET /owner-status is covered in test_owner_guard.py. Covers:
       shared_read, and stored secrets omitted for everyone
     - unknown keys, control characters in .env values and boolean secrets are
       refused (422) with nothing written
+    - the secret length limit on PATCH /settings and PATCH /pin-pepper: a value
+      at the limit is written, one over it is refused (422) with nothing written
+    - unauthenticated GET /first-run-status: only the wizard fields before
+      setup, only first_run_complete after it
     - typed reads: a stored "false" string never reads as true
     - metadata_fetch_enabled: default false, owner-write only (403 for a
       can_manage_settings sub-account), bool only (422), with get_settings
@@ -410,7 +414,7 @@ class TestOwnerOnlyKeyVisibility:
         assert resp.status_code == 200, resp.text
         body = resp.json()
         owner_only = {key.lower() for key, spec in settings_state.SETTINGS.items() if spec.owner_only}
-        found = {key.lower() for key in [*body, *body.get("paths", {})]} & owner_only
+        found = {key.lower() for key in body} & owner_only
         expected = set()
         if route == "":
             expected = _SHARED_READ_KEYS | ({"igdb_access_token_expires_at"} if is_owner else set())
@@ -455,6 +459,87 @@ class TestRefusedWrites:
 
         assert resp.status_code == 422, resp.text
         assert set_calls == []
+
+
+class TestSecretLengthLimit:
+    def test_patch_writes_a_secret_at_the_limit(self, stored_settings):
+        from backend.service.utils.env_secrets import MAX_SECRET_LENGTH
+
+        value = "k" * MAX_SECRET_LENGTH
+
+        resp = stored_settings.patch({"THEGAMESDB_API_KEY": value}, owner=True)
+
+        assert resp.status_code == 200, resp.text
+        assert stored_settings.writes == [("THEGAMESDB_API_KEY", value)]
+
+    def test_patch_over_the_limit_writes_nothing(self, stored_settings):
+        from backend.service.utils.env_secrets import MAX_SECRET_LENGTH
+
+        resp = stored_settings.patch(
+            {"delete_media_on_removal": True, "THEGAMESDB_API_KEY": "k" * (MAX_SECRET_LENGTH + 1)},
+            owner=True,
+        )
+
+        assert resp.status_code == 422, resp.text
+        assert stored_settings.writes == []
+        assert stored_settings.state == stored_settings.before
+
+    @pytest.mark.parametrize(("extra", "status"), [(0, 200), (1, 422)])
+    def test_pin_pepper_route_limit(self, http_client, monkeypatch, extra, status):
+        from backend.service.utils import env_secrets
+
+        c, db, app = http_client
+        monkeypatch.setattr(env_secrets, "get_env_secret", lambda key: "")
+        set_calls: list = []
+        monkeypatch.setattr(env_secrets, "set_env_secret", lambda key, value: set_calls.append((key, value)))
+        sub = _make_user(db, name="Sub", pin_hash="some-hash")
+        _set_active_user(app, _make_user(db, name="Owner", is_owner=True))
+        pepper = "p" * (env_secrets.MAX_SECRET_LENGTH + extra)
+
+        resp = c.patch("/api/v1/settings/pin-pepper", json={"pepper": pepper})
+
+        assert resp.status_code == status, resp.text
+        assert set_calls == ([("PIN_PEPPER", pepper)] if status == 200 else [])
+        db.refresh(sub)
+        assert sub.pin_hash == (None if status == 200 else "some-hash")
+
+
+class TestFirstRunStatus:
+    """No active user is set, so every request here is unauthenticated."""
+
+    def test_before_setup_returns_only_the_wizard_fields(self, http_client, monkeypatch, tmp_path):
+        import backend.service.utils.emulator_catalog as catalog
+        import backend.service.utils.settings as settings_state
+        from backend.api.routes import settings as settings_routes
+
+        c, db, app = http_client
+        binary = tmp_path / "emulator.exe"
+        binary.write_bytes(b"x")
+        monkeypatch.setattr(catalog, "load_catalog", lambda: [{"slug": "dosbox-x", "required": True}])
+        monkeypatch.setattr(catalog, "get_install_path", lambda slug: binary)
+        monkeypatch.setattr(settings_routes, "get_settings", lambda: settings_state)
+
+        resp = c.get("/api/v1/settings/first-run-status")
+
+        assert resp.status_code == 200, resp.text
+        assert resp.json() == {
+            "first_run_complete": False,
+            "owner_exists": False,
+            "emulators": [{"required": True, "available": True}],
+        }
+
+    def test_after_setup_returns_only_what_routing_needs(self, http_client):
+        from backend.models.settings import Settings
+
+        c, db, app = http_client
+        db.add(Settings(key="first_run_complete", value="true"))
+        db.commit()
+        _make_user(db, name="Owner", is_owner=True)
+
+        resp = c.get("/api/v1/settings/first-run-status")
+
+        assert resp.status_code == 200, resp.text
+        assert resp.json() == {"first_run_complete": True}
 
 
 class TestTypedReads:

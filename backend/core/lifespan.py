@@ -61,10 +61,9 @@ async def lifespan(app: FastAPI):
     remove_stale_eras_config()
     _register_upload_domains()
     _ensure_default_paths()
-    from backend.service.utils.settings import validate_configured_paths, get_path_warnings
+    from backend.service.utils.settings import validate_configured_paths
 
     validate_configured_paths()
-    app.state.path_warnings = get_path_warnings()
     # reset_db is a dev-only destructive flag in settings. Never true in production.
     # Cleared immediately after use so it cannot accidentally persist across restarts.
     from backend.service.utils import settings as _settings
