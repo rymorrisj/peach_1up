@@ -1,10 +1,14 @@
-"""Route-level tests for GET /media/{file_path} in backend/main.py.
+"""Route-level tests for GET /media/{file_path} and the SPA fallback in
+backend/main.py.
 
 backend.main calls init_settings() at import, which would open the real
 settings DB. The fixture pre-seeds settings state and marks it initialised so
 that call is a no-op, and get_db is overridden with an in-memory session. The
 lifespan never runs because TestClient is not used as a context manager.
 """
+
+import sys
+from urllib.parse import quote
 
 import pytest
 
@@ -473,3 +477,99 @@ class TestBlankLibraryPath:
         assert resp.status_code == 503, resp.text
         assert resp.json()["detail"] == "LIBRARY_PATH is not configured."
         assert "cache-control" not in resp.headers
+
+
+@pytest.fixture
+def spa(media_client, tmp_path, monkeypatch):
+    """A temporary frontend dist. media_client's outside.txt sits beside it and
+    is the secret that must never be served."""
+    import backend.main as main_module
+
+    dist = tmp_path / "dist"
+    (dist / "assets").mkdir(parents=True)
+    (dist / "index.html").write_bytes(b"<html>index</html>")
+    (dist / "assets" / "app.js").write_bytes(b"console.log(1)")
+    monkeypatch.setattr(main_module, "frontend_dist", dist)
+    client, _ = media_client
+    return client, dist
+
+
+def _assert_refused(resp, secret: bytes = b"secret"):
+    assert resp.status_code == 404, resp.text
+    assert secret not in resp.content
+    assert b"index" not in resp.content
+
+
+class TestSpaFallback:
+    def test_asset_inside_dist_is_served(self, spa):
+        client, _ = spa
+
+        resp = client.get("/assets/app.js")
+
+        assert resp.status_code == 200, resp.text
+        assert resp.content == b"console.log(1)"
+
+    @pytest.mark.parametrize(
+        "path",
+        ["/", "/software", "/software/games/doom/", "/assets", "/api/v1/absent", "/api/v1/absent:x//y"],
+    )
+    def test_a_path_that_is_not_a_file_gets_index(self, spa, path):
+        client, _ = spa
+
+        resp = client.get(path)
+
+        assert resp.status_code == 200, resp.text
+        assert resp.content == b"<html>index</html>"
+
+    # TestClient percent decodes twice where a real server decodes once. Three
+    # layers here are what a server hands the route for a double encoded request.
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "/%2e%2e%2foutside.txt",
+            "/assets/%2e%2e/%2e%2e/outside.txt",
+            "/api/%2e%2e/%2e%2e/outside.txt",
+            "/%252e%252e%252foutside.txt",
+            "/%25252e%25252e%25252foutside.txt",
+            "/..\\outside.txt",
+            "/..%5coutside.txt",
+            "/%5C%5Cattacker%5Cshare%5Coutside.txt",  # \\attacker\share
+            "/%2F%2Fattacker%2Fshare%2Foutside.txt",  # //attacker/share
+            "/C:%5Coutside.txt",  # drive absolute
+            "/C:outside.txt",  # drive relative
+            "/%00",
+            "/assets/app.js%00",
+            "/assets/app.js%252500",
+        ],
+    )
+    def test_unsafe_path_is_404(self, spa, path):
+        client, _ = spa
+
+        _assert_refused(client.get(path))
+
+    def test_absolute_path_to_a_real_file_is_404(self, spa, tmp_path):
+        client, _ = spa
+        secret = tmp_path / "outside.txt"
+
+        # With its drive letter (Windows) and as a rooted path without one.
+        for target in (secret.as_posix(), secret.as_posix().removeprefix(secret.drive)):
+            _assert_refused(client.get(f"/{quote(target, safe='')}"))
+
+    def test_symlink_out_of_dist_is_404(self, spa, tmp_path):
+        from backend.tests.test_game_items import _symlink_or_skip
+
+        client, dist = spa
+        _symlink_or_skip(dist / "leak.txt", tmp_path / "outside.txt")
+        _symlink_or_skip(dist / "linked", tmp_path / "library")
+
+        _assert_refused(client.get("/leak.txt"))
+        _assert_refused(client.get("/linked/cover.png"), b"png-bytes")
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="junctions exist only on Windows")
+    def test_junction_out_of_dist_is_404(self, spa, tmp_path):
+        import _winapi
+
+        client, dist = spa
+        _winapi.CreateJunction(str(tmp_path / "library"), str(dist / "linked"))
+
+        _assert_refused(client.get("/linked/cover.png"), b"png-bytes")

@@ -1,5 +1,6 @@
 import sys
 from pathlib import Path
+from urllib.parse import unquote
 
 from backend.service.utils.media_extensions import ARCHIVE_EXTENSIONS, INLINE_IMAGE_TYPES, SERVABLE_MEDIA_EXTENSIONS
 from backend.service.utils.path_utils import library_root, media_root, resolve_under, sanitize_relative_path
@@ -163,8 +164,18 @@ app.mount("/docs", app=StaticFiles(directory=str(docs_dist), html=True, check_di
 
 @app.get("/{full_path:path}", include_in_schema=False)
 async def spa_fallback(full_path: str):
-    asset = frontend_dist / full_path
-    if asset.exists() and asset.is_file():
-        return FileResponse(str(asset))
-    index = frontend_dist / "index.html"
-    return FileResponse(str(index))
+    relative = full_path.rstrip("/")
+    # An /api URL without ".." never touches disk here and gets index.html.
+    if relative and not (relative.startswith("api/") and ".." not in relative):
+        try:
+            if "\x00" in unquote(relative):
+                raise ValueError("Path contains a null byte.")
+            # The server decodes once. This also refuses a double encoded escape.
+            sanitize_relative_path(unquote(relative))
+            asset = resolve_under(frontend_dist, *sanitize_relative_path(relative))
+        except ValueError:
+            logger.warning("Refused unsafe frontend path %r", full_path)
+            return Response(status_code=404)
+        if asset.is_file():
+            return FileResponse(asset)
+    return FileResponse(frontend_dist / "index.html")
