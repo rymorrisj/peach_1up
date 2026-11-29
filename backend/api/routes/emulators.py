@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from backend.constants_generated import InstallType
 from backend.core import install_registry, process_registry
 from backend.core.database import get_db
-from backend.core.dependencies import require_permission
+from backend.core.dependencies import get_active_user, require_permission
 from backend.core.logger import get_logger
 from backend.models.profile import ProfileItem
 from backend.models.user import UserItem
@@ -132,8 +132,8 @@ def _write_xemu_toml(toml_path: Path, sections: dict) -> None:
     tmp.replace(toml_path)
 
 
-@router.get("", response_model=list[CatalogEntryResponse])
-def list_emulators():
+@router.get("", response_model=list[CatalogEntryResponse], response_model_exclude_unset=True)
+def list_emulators(active_user: UserItem = Depends(get_active_user)):
     from backend.service.utils.emulator_installer import check_git
 
     all_entries = load_catalog()
@@ -164,25 +164,26 @@ def list_emulators():
             "required": entry.get("required", False),
             "supported_formats": entry.get("supported_formats", []),
             "is_installed": binary is not None,
-            "install_path": str(binary) if binary else None,
             "installer_present": installer_present,
+            "expert_mode_set": None,
             "git_available": check_git() if install_type == "rom_pack" else None,
             "guidance_text": entry.get("guidance_text"),
             "guidance_url": entry.get("guidance_url"),
         }
+        # Unset fields are left off the response, so set every other field for every user.
+        if active_user.is_owner:
+            item["install_path"] = str(binary) if binary else None
         for _sf in ("container_enabled", "skip_cpu_limit", "skip_memory_limit"):
             _toml_val = bool(entry.get(_sf, False))
             _override = _settings.get(f"sandbox_{slug}_{_sf}", None)
             item[_sf] = bool(_override) if _override is not None else _toml_val
         item["container_hardcap_disabled"] = bool(entry.get("container_hardcap_disabled", False))
-        if "container_hardcap_note" in entry:
-            item["container_hardcap_note"] = entry["container_hardcap_note"]
+        item["container_hardcap_note"] = entry.get("container_hardcap_note")
         item["rom_pack_slug"] = next(
             (dep["name"] for dep in entry.get("dependencies", []) if dep.get("name") in rom_pack_slugs),
             None,
         )
-        if "install_note" in entry:
-            item["install_note"] = entry["install_note"]
+        item["install_note"] = entry.get("install_note")
         item["known_limitations"] = entry.get("known_limitations", [])
         result.append(item)
     return result

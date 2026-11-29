@@ -11,9 +11,11 @@ rom-packs sub-router is covered in test_rom_pack.py. Covers:
     - the gate runs before the route's own body logic (a garbage slug still
       403s a non-admin rather than 404ing first)
     - owner bypasses the gate without the is_admin flag
-    - GET "" (catalog list), GET /attribution, and GET /{slug}/confirm-token
-      carry no permission dependency and are reachable with no active user.
-      Asserted as current behaviour, not endorsed as correct.
+    - GET "" (catalog list) returns 401 with no session; every logged in user
+      gets the list, and only the owner gets install_path
+    - GET /attribution and GET /{slug}/confirm-token carry no permission
+      dependency and are reachable with no active user. Asserted as current
+      behaviour, not endorsed as correct.
 
 In-memory SQLModel SQLite + StaticPool + get_active_user/get_db dependency
 overrides, as in test_drives_routes.py. These tests never boot the app
@@ -195,19 +197,45 @@ class TestOwnerBypass:
         assert resp.status_code == 200, resp.text
 
 
+class TestCatalogListAccess:
+    """GET "" needs a login, and install_path goes to the owner only."""
+
+    def test_401_with_no_session(self, http_client):
+        c, db, app = http_client
+
+        resp = c.get("/api/v1/emulator-items")
+
+        assert resp.status_code == 401, resp.text
+
+    @pytest.mark.parametrize("is_admin", [False, True])
+    def test_install_path_is_sent_to_the_owner_only(self, http_client, monkeypatch, tmp_path, is_admin):
+        from backend.api.routes import emulators
+
+        binary = tmp_path / "emulator.exe"
+        monkeypatch.setattr(emulators, "get_install_path", lambda slug: binary)
+        c, db, app = http_client
+
+        _set_active_user(app, _make_user(db, name="Owner", is_owner=True))
+        owner_resp = c.get("/api/v1/emulator-items")
+        _set_active_user(app, _make_user(db, name="Member", is_admin=is_admin))
+        member_resp = c.get("/api/v1/emulator-items")
+
+        assert owner_resp.status_code == 200, owner_resp.text
+        assert member_resp.status_code == 200, member_resp.text
+        owner_entries = owner_resp.json()
+        assert owner_entries
+        for entry in owner_entries:
+            assert set(entry) == set(emulators.CatalogEntryResponse.model_fields)
+            assert entry["install_path"] == str(binary)
+        assert member_resp.json() == [{k: v for k, v in e.items() if k != "install_path"} for e in owner_entries]
+
+
 # ---------------------------------------------------------------------------
 # No permission dependency at all, reachable with no active user configured
 # ---------------------------------------------------------------------------
 
 
 class TestUngatedRoutes:
-    def test_catalog_list_reachable_with_no_active_user(self, http_client):
-        c, db, app = http_client
-
-        resp = c.get("/api/v1/emulator-items")
-
-        assert resp.status_code == 200, resp.text
-
     def test_attribution_reachable_with_no_active_user(self, http_client):
         c, db, app = http_client
 
