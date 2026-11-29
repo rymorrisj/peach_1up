@@ -536,15 +536,23 @@ class TestAdoptSafety:
         _require_direct_child(games_root / "doom", games_root)
 
 
-def _track_leaf_file(session, file_path: Path) -> None:
-    """A live leaf known only by file_path, with no owned folder_path."""
+def _track_leaf_file(session, file_path: Path | str, folder_path: str | None = None) -> None:
+    """A live leaf known by file_path, with an owned folder_path only when one is given."""
     from backend.models.game import GameItem, GameItemBundle
 
     bundle = GameItemBundle(title="Tracked", platform="dos", slug="tracked")
     session.add(bundle)
     session.flush()
-    session.add(GameItem(game_item_bundle_id=bundle.id, file_path=str(file_path)))
+    session.add(GameItem(game_item_bundle_id=bundle.id, file_path=str(file_path), folder_path=folder_path))
     session.commit()
+
+
+def _track_by_column(session, column: str, folder: Path, respell=str) -> None:
+    """Track *folder* through one column only, stored as *respell* writes it."""
+    if column == "file_path":
+        _track_leaf_file(session, respell(str(folder / "Disc.iso")))
+    else:
+        _track_leaf_file(session, folder.parent / "elsewhere.iso", folder_path=respell(str(folder)))
 
 
 class TestFolderIsDbTracked:
@@ -567,3 +575,34 @@ class TestFolderIsDbTracked:
         assert _folder_is_db_tracked(tmp_path / "100%_games", mem_session)
         assert not _folder_is_db_tracked(tmp_path / "100%_game_", mem_session)
         assert not _folder_is_db_tracked(tmp_path / "1%", mem_session)
+
+
+@pytest.mark.parametrize("column", ["file_path", "folder_path"])
+class TestGuardDirectorySourceDuplicates:
+    @pytest.mark.skipif(sys.platform != "win32", reason="Windows paths ignore case and accept either slash")
+    @pytest.mark.parametrize(
+        "respell",
+        [str, str.swapcase, lambda path: path.replace("\\", "/")],
+        ids=["backslashes", "mixed_case", "forward_slashes"],
+    )
+    def test_a_windows_spelling_of_a_tracked_path_is_a_duplicate(self, tmp_path, mem_session, column, respell):
+        from backend.service.games.items import _folder_is_db_tracked, _guard_directory_source, _ItemAlreadyExists
+
+        folder = tmp_path / "Games" / "Doom"
+        _track_by_column(mem_session, column, folder, respell)
+
+        with pytest.raises(_ItemAlreadyExists) as exc_info:
+            _guard_directory_source(folder, mem_session, "")
+
+        assert exc_info.value.collection.title == "Tracked"
+        assert _folder_is_db_tracked(folder, mem_session)
+
+    def test_percent_and_underscore_match_only_themselves(self, tmp_path, mem_session, column):
+        from backend.service.games.items import _guard_directory_source, _ItemAlreadyExists
+
+        _track_by_column(mem_session, column, tmp_path / "100%_games")
+
+        with pytest.raises(_ItemAlreadyExists):
+            _guard_directory_source(tmp_path / "100%_games", mem_session, "")
+        for other in ("100%_game_", "100__games", "1%"):
+            _guard_directory_source(tmp_path / other, mem_session, "")

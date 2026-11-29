@@ -24,7 +24,7 @@ from backend.models.game import (
 )
 from backend.service.media.delete import should_delete_media
 from backend.service.media.file_access import checked_cover_path, file_hidden_from
-from backend.service.media.file_cleanup import leaf_media_targets, remove_leaf_media
+from backend.service.media.file_cleanup import leaf_media_targets, lexical_key, remove_leaf_media
 from backend.service.utils.confirmation_tokens import REJECTED_DETAIL, delete_binding
 from backend.service.utils.confirmation_tokens import consume as _consume
 from backend.service.utils.file_types import is_drive_image, file_type_from_path, resolve_media_file_from_directory
@@ -112,19 +112,23 @@ def _is_slug_unique_violation(exc: IntegrityError) -> bool:
     return _SLUG_UNIQUE_VIOLATION_MARKER in str(exc.orig)
 
 
+def _bundle_id_tracking_folder(folder: Path, db: Session) -> int | None:
+    """Bundle id of a live GameItem that owns *folder*, or whose file is at or inside it."""
+    key = lexical_key(str(folder))
+    # Compared in Python: SQL equality and LIKE follow neither Windows case folding nor separators.
+    rows = db.query(GameItem.game_item_bundle_id, GameItem.folder_path, GameItem.file_path)
+    for bundle_id, folder_path, file_path in rows:
+        if (folder_path and lexical_key(folder_path) == key) or is_within_roots(Path(file_path), [folder]):
+            return bundle_id
+    return None
+
+
 def _folder_is_db_tracked(folder: Path, db: Session) -> bool:
     """True if *folder* is a live GameItem's owned directory, or contains one.
 
-    Same domain _prepare_item's dir-ingest branch already checks for a live
-    duplicate (folder_path exact match, or file_path under it), reused here
-    so a target occupied on disk is only treated as a real collision when
-    something in the DB actually still points at it.
+    A target occupied on disk is only a real collision when this is True.
     """
-    path_str = str(folder)
-    if db.query(GameItem).filter(GameItem.folder_path == path_str).first() is not None:
-        return True
-    under = db.query(GameItem.file_path).filter(GameItem.file_path.startswith(path_str, autoescape=True))
-    return any(is_within_roots(Path(file_path), [folder]) for (file_path,) in under)
+    return _bundle_id_tracking_folder(folder, db) is not None
 
 
 def _reconcile_folder_to_slug(folder: Path, slug: str, db: Session, *, undo_stack: list | None = None) -> Path:
@@ -386,8 +390,8 @@ def _validate_source(media_path: str, db: Session) -> _SourceRef:
 
 def _guard_directory_source(folder: Path, db: Session, games_root_str: str) -> None:
     """Directory-source admission checks: containment under the games library
-    root, and the live-duplicate guard (an exact folder_path match, or any
-    tracked file_path underneath it).
+    root, and the live-duplicate guard (a folder_path match, or any tracked
+    file_path at or underneath it).
 
     Kept out of _validate_source because it is directory-shaped only, the
     file-shaped equivalent is inseparable from destination-path derivation and
@@ -407,12 +411,9 @@ def _guard_directory_source(folder: Path, db: Session, games_root_str: str) -> N
                 detail="Folder is outside the games library (library/software/games/).",
             )
 
-    existing = db.query(GameItem).filter(GameItem.folder_path == str(folder)).first()
-    if existing:
-        raise _ItemAlreadyExists(_collection_for_leaf(existing, db))
-    sub = db.query(GameItem).filter(GameItem.file_path.like(str(folder) + "/%")).first()
-    if sub:
-        raise _ItemAlreadyExists(_collection_for_leaf(sub, db))
+    bundle_id = _bundle_id_tracking_folder(folder, db)
+    if bundle_id is not None:
+        raise _ItemAlreadyExists(db.get(GameItemBundle, bundle_id))
 
 
 # ── Stage 2: detect ─────────────────────────────────────────────────────────
