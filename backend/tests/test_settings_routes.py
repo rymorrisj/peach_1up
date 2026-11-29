@@ -15,6 +15,8 @@ PIN hash. GET /owner-status is covered in test_owner_guard.py. Covers:
       a refused batch changes no stored value
     - owner_only keys: 403 for a non-owner before any validation or write, and
       writable by the owner
+    - owner_only keys on reads: omitted for a non-owner unless marked
+      shared_read, and stored secrets omitted for everyone
     - unknown keys, control characters in .env values and boolean secrets are
       refused (422) with nothing written
     - typed reads: a stored "false" string never reads as true
@@ -378,6 +380,41 @@ class TestOwnerOnlyKeys:
 
         assert resp.status_code == 200, resp.text
         assert dict(stored_settings.writes) == updates
+
+
+_SHARED_READ_KEYS = {"metadata_provider", "metadata_fetch_enabled"}
+
+
+class TestOwnerOnlyKeyVisibility:
+    def test_registry_shares_exactly_the_keys_the_settings_page_reads(self):
+        from backend.service.utils.settings import SETTINGS
+
+        assert {key for key, spec in SETTINGS.items() if spec.shared_read} == _SHARED_READ_KEYS
+
+    @pytest.mark.parametrize("is_owner", [False, True])
+    @pytest.mark.parametrize("route", ["", "/library-defaults", "/first-run-status"])
+    def test_response_carries_only_the_owner_only_keys_its_reader_may_see(
+        self, http_client, monkeypatch, route, is_owner
+    ):
+        import backend.service.utils.settings as settings_state
+        from backend.api.routes import settings as settings_routes
+
+        c, db, app = http_client
+        monkeypatch.setattr(settings_state, "_state", {**_OWNER_ONLY_UPDATES, "delete_media_on_removal": False})
+        monkeypatch.setattr(settings_state, "compute_setup_status", lambda: [])
+        monkeypatch.setattr(settings_routes, "get_settings", lambda: settings_state)
+        _set_active_user(app, _make_user(db, is_owner=is_owner, can_manage_settings=True, can_manage_game=True))
+
+        resp = c.get(f"/api/v1/settings{route}")
+
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        owner_only = {key.lower() for key, spec in settings_state.SETTINGS.items() if spec.owner_only}
+        found = {key.lower() for key in [*body, *body.get("paths", {})]} & owner_only
+        expected = set()
+        if route == "":
+            expected = _SHARED_READ_KEYS | ({"igdb_access_token_expires_at"} if is_owner else set())
+        assert found == expected
 
 
 class TestRefusedWrites:

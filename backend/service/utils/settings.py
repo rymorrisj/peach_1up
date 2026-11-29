@@ -50,6 +50,8 @@ class Setting(NamedTuple):
     type: Literal["str", "bool", "int", "path", "list", "dict"]
     owner_only: bool = False
     writable: bool = False
+    # An owner_only key that non-owners may still read, never write.
+    shared_read: bool = False
 
     @property
     def is_path(self) -> bool:
@@ -70,8 +72,8 @@ SETTINGS: dict[str, Setting] = {
     "IGDB_CLIENT_SECRET": Setting("str", owner_only=True, writable=True),
     "igdb_access_token": Setting("str", owner_only=True),
     "igdb_access_token_expires_at": Setting("int", owner_only=True),
-    "metadata_provider": Setting("str", owner_only=True, writable=True),
-    "metadata_fetch_enabled": Setting("bool", owner_only=True, writable=True),
+    "metadata_provider": Setting("str", owner_only=True, writable=True, shared_read=True),
+    "metadata_fetch_enabled": Setting("bool", owner_only=True, writable=True, shared_read=True),
     "delete_media_on_removal": Setting("bool", writable=True),
     "delete_original_on_upload": Setting("bool", writable=True),
     "launch_history_retention": Setting("str", writable=True),

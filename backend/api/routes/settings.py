@@ -101,10 +101,12 @@ def _check_value(key: str, value) -> None:
 
 
 @router.get("", response_model=dict)
-def get_all_settings(_: UserItem = require_permission("can_manage_settings")):
+def get_all_settings(active_user: UserItem = require_permission("can_manage_settings")):
     svc = get_settings()
     state = svc._require_init()
-    return {k: svc.get(k) for k in state if not k.startswith("_") and k.upper() not in _SENSITIVE_KEYS}
+    hidden = set() if active_user.is_owner else {k for k, s in SETTINGS.items() if s.owner_only and not s.shared_read}
+    names = [k for k in state if not k.startswith("_") and k.upper() not in _SENSITIVE_KEYS]
+    return {k: svc.get(k) for k in names if k not in hidden}
 
 
 class LibraryDefaultsResult(BaseModel):
