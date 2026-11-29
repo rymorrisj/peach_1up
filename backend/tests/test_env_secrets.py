@@ -24,7 +24,9 @@ def isolated_env(tmp_path, monkeypatch):
     monkeypatch.setattr(env_secrets_mod, "_dotenv_loaded", False)
 
     for key in env_secrets_mod._ENV_KEYS:
-        monkeypatch.delenv(key, raising=False)
+        # setenv first: delenv alone records nothing for an unset key, so teardown would keep the written value.
+        monkeypatch.setenv(key, "")
+        monkeypatch.delenv(key)
 
     return env_file, env_secrets_mod
 
@@ -37,7 +39,7 @@ class TestSetEnvSecretExistingKey:
 
         env_secrets_mod.set_env_secret("PIN_PEPPER", "new_pepper")
 
-        expected = "# a comment\nPIN_PEPPER=new_pepper\n\nTHEGAMESDB_API_KEY=abc123\n"
+        expected = "# a comment\nPIN_PEPPER='new_pepper'\n\nTHEGAMESDB_API_KEY=abc123\n"
         assert env_file.read_text(encoding="utf-8") == expected
 
 
@@ -48,7 +50,7 @@ class TestSetEnvSecretNewKey:
 
         env_secrets_mod.set_env_secret("AI_API_KEY", "new_key_value")
 
-        expected = "PIN_PEPPER=old_pepper\nAI_API_KEY=new_key_value\n"
+        expected = "PIN_PEPPER=old_pepper\nAI_API_KEY='new_key_value'\n"
         assert env_file.read_text(encoding="utf-8") == expected
 
 
@@ -122,6 +124,32 @@ class TestGetEnvSecretRoundTrip:
         result = env_secrets_mod.get_env_secret("IGDB_CLIENT_ID")
 
         assert result == "abc-123-def"
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            *["a#b", "a #b", "#a", "a=b", "=a", " a", "a ", "  ", "", "é€"],
+            *["$HOME", "${HOME}", "$${A:-b}", "${PIN_PEPPER}", "{}", "}{"],
+            *["a'b", "'a'", 'a"b', '"a"'],
+            *["a\\b", "a\\", "\\\\", "a\\'", "'\\", "$\\", "${\\", "a\\n"],
+        ],
+    )
+    def test_startup_load_returns_the_exact_value(self, isolated_env, monkeypatch, value):
+        import os
+
+        from dotenv import load_dotenv
+
+        env_file, env_secrets_mod = isolated_env
+
+        env_secrets_mod.set_env_secret("PIN_PEPPER", value)
+        # A later line holding a quote: a value left unterminated above would swallow it.
+        env_secrets_mod.set_env_secret("AI_API_KEY", "'next")
+        monkeypatch.delenv("PIN_PEPPER")
+        monkeypatch.delenv("AI_API_KEY")
+        load_dotenv(env_file)
+
+        assert os.environ["PIN_PEPPER"] == value
+        assert os.environ["AI_API_KEY"] == "'next"
 
 
 class TestGetEnvSecretDisallowedKey:

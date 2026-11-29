@@ -84,6 +84,10 @@ def set_env_secret(key: str, value: str) -> None:
     check_env_value(key, value)
     _ensure_loaded()
 
+    # load_dotenv() expands "${" even inside quotes, and a final backslash would escape the closing quote.
+    literal = re.sub(r"\$(?=\{)|\\\Z", lambda m: "${:-" + m[0] + "}", value)
+    line = f"{key}='" + literal.replace("\\", "\\\\").replace("'", "\\'") + "'"
+
     path = _env_path()
     lines: list[str] = []
     found = False
@@ -92,12 +96,12 @@ def set_env_secret(key: str, value: str) -> None:
             for raw_line in fh:
                 stripped = raw_line.rstrip("\n")
                 if stripped.startswith(f"{key}="):
-                    lines.append(f"{key}={value}")
+                    lines.append(line)
                     found = True
                 else:
                     lines.append(stripped)
     if not found:
-        lines.append(f"{key}={value}")
+        lines.append(line)
 
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=str(path.parent), suffix=".env.tmp")
