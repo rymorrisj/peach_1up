@@ -452,7 +452,7 @@ def get_confirm_token(slug: str):
 
 
 @router.patch("/{slug}/sandbox")
-def patch_sandbox(slug: str, body: SandboxPatchRequest, _: UserItem = require_permission("is_admin")):
+def patch_sandbox(slug: str, body: SandboxPatchRequest, _: UserItem = require_permission("is_owner")):
     try:
         get_emulator(slug)
     except ValueError:

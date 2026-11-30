@@ -5,9 +5,9 @@ Scoped to the is_admin-gated process-isolation surface
 rom-packs sub-router is covered in test_rom_pack.py. Covers:
 
     - is_admin gating (403 for non-admin) on: POST /{slug}/install,
-      GET /{slug}/status, PATCH /{slug}/sandbox, DELETE /{slug},
-      GET/PATCH /xemu/asset-paths, GET /sandbox-state/confirm-token,
-      DELETE /sandbox-state
+      GET /{slug}/status, DELETE /{slug}, GET/PATCH /xemu/asset-paths,
+      GET /sandbox-state/confirm-token, DELETE /sandbox-state
+    - PATCH /{slug}/sandbox is owner only, an admin gets 403
     - the gate runs before the route's own body logic (a garbage slug still
       403s a non-admin rather than 404ing first)
     - owner bypasses the gate without the is_admin flag
@@ -288,7 +288,7 @@ class TestSandboxPatchPermanentlyExcluded:
         written: list = []
         monkeypatch.setattr(emulators._settings, "set_flag", lambda key, value: written.append((key, value)))
         c, db, app = http_client
-        _set_active_user(app, _make_user(db, is_admin=True))
+        _set_active_user(app, _make_user(db, is_owner=True))
 
         resp = c.patch("/api/v1/emulator-items/project64/sandbox", json={"container_enabled": True})
 
@@ -297,8 +297,24 @@ class TestSandboxPatchPermanentlyExcluded:
 
     def test_disabling_container_for_project64_is_allowed(self, http_client):
         c, db, app = http_client
-        _set_active_user(app, _make_user(db, is_admin=True))
+        _set_active_user(app, _make_user(db, is_owner=True))
 
         resp = c.patch("/api/v1/emulator-items/project64/sandbox", json={"container_enabled": False})
 
         assert resp.status_code == 200, resp.text
+
+
+class TestSandboxPatchOwnerOnly:
+    @pytest.mark.parametrize("flags,status", [({"is_admin": True}, 403), ({"is_owner": True}, 200)])
+    def test_only_the_owner_writes_a_sandbox_setting(self, http_client, monkeypatch, flags, status):
+        from backend.api.routes import emulators
+
+        written: list = []
+        monkeypatch.setattr(emulators._settings, "set_flag", lambda key, value: written.append((key, value)))
+        c, db, app = http_client
+        _set_active_user(app, _make_user(db, **flags))
+
+        resp = c.patch(f"/api/v1/emulator-items/{REAL_SLUG}/sandbox", json={"skip_cpu_limit": True})
+
+        assert resp.status_code == status, resp.text
+        assert written == ([(f"sandbox_{REAL_SLUG}_skip_cpu_limit", True)] if status == 200 else [])

@@ -9,6 +9,7 @@ import ntpath
 import os
 import re
 from collections.abc import Sequence
+from functools import lru_cache
 from pathlib import Path, PurePath, PureWindowsPath
 
 from fastapi import HTTPException
@@ -137,8 +138,8 @@ def is_untrusted_remote_path(path: str) -> bool:
     Lexical only, never touches the filesystem: read builders call this
     before resolve() or exists(), because resolving an attacker-chosen UNC
     path is itself the outbound SMB/NTLM leak. Same acceptance rule as
-    normalise_path without allow_unc, so a library on a mapped network
-    drive (stored as UNC) still renders.
+    normalise_path, so a library on a mapped network drive (stored as UNC)
+    still renders.
     """
     unified = path.replace("\\", "/")
     if unified.startswith(_DEVICE_PREFIXES):
@@ -151,26 +152,38 @@ def is_untrusted_remote_path(path: str) -> bool:
 _APP_CODE = ("_internal", "assets", "backend", "docs", "frontend", "scripts", "services", "shared", "tools", "wincage")
 _APP_STATE = (".env", ".git", ".venv", "config", "database", "logs")
 _APP_LAUNCHERS = ("build.bat", "peach1up.exe", "peach1up_launcher.py", "reset_owner.bat", "start.bat", "Uninstall.exe")
+# Inside the development library, but shipped with the app and only ever read.
+_APP_TEMPLATES = ("library/system/templates",)
+
+
+@lru_cache(maxsize=1)
+def protected_locations() -> tuple[Path, ...]:
+    """The resolved comparison keys of the app's own files and folders, computed
+    once per process. Call cache_clear() after changing the base folder."""
+    from backend.core.settings import get_base_path
+    from backend.service.media.file_cleanup import lexical_key
+
+    owned = (*_APP_CODE, *_APP_STATE, *_APP_LAUNCHERS, *_APP_TEMPLATES)
+    return tuple(Path(lexical_key(str((get_base_path() / name).resolve()))) for name in owned)
 
 
 def reject_protected_path(path: Path, *, tree: bool = False) -> None:
     """422 PATH_REJECTED when *path* resolves to one of the app's own files or
     into one of its folders and, with *tree*, when it holds one."""
-    from backend.core.logger import get_logger
-    from backend.core.settings import get_base_path
+    from backend.core.logger import get_audit_logger
     from backend.service.media.file_access import PATH_REJECTED
     from backend.service.media.file_cleanup import lexical_key
 
-    owned = [get_base_path() / name for name in (*_APP_CODE, *_APP_STATE, *_APP_LAUNCHERS)]
-    target, *roots = [Path(lexical_key(str(item.resolve()))) for item in (path, *owned)]
+    target = Path(lexical_key(str(path.resolve())))
+    roots = protected_locations()
     # Past the drive, Windows allows ":" only in a stream name, another spelling of a file.
     stream = os.name == "nt" and any(":" in part for part in target.parts[1:])
     if stream or is_within_roots(target, roots) or (tree and any(root.is_relative_to(target) for root in roots)):
-        get_logger(__name__).warning("Rejected app-internal path %r", str(path))
+        get_audit_logger().warning("Rejected app-internal path %r", str(path))
         raise HTTPException(status_code=422, detail=PATH_REJECTED)
 
 
-def normalise_path(path: str, *, allow_unc: bool = False, tree: bool = False) -> Path:
+def normalise_path(path: str, *, tree: bool = False) -> Path:
     """Normalise a user-supplied path to an absolute resolved Path.
 
     The result is a canonical absolute path, independent of the terminal it was
@@ -183,12 +196,11 @@ def normalise_path(path: str, *, allow_unc: bool = False, tree: bool = False) ->
         1. Empty / whitespace-only rejection.
         2. Null-byte rejection (common injection vector).
         3. Device-path rejection (``\\\\?\\``, ``\\\\.\\``, ``\\??\\``), always.
-        4. UNC rejection (``\\\\host\\share``) unless *allow_unc* is set or
-           the path is lexically under an operator-configured library root
-           (a library on a mapped network drive is stored as UNC, because
-           ``Path.resolve()`` expands mapped drives). Checked before any
-           filesystem access, since resolving a UNC path opens an SMB
-           connection to that host.
+        4. UNC rejection (``\\\\host\\share``) unless the path is lexically
+           under an operator-configured library root (a library on a mapped
+           network drive is stored as UNC, because ``Path.resolve()`` expands
+           mapped drives). Checked before any filesystem access, since
+           resolving a UNC path opens an SMB connection to that host.
         5. Drive-relative rejection (``C:foo``).
         6. Git Bash / MSYS2 virtual path translation.
         7. Absolute resolution via ``Path.resolve()``, eliminates ``..``
@@ -197,8 +209,6 @@ def normalise_path(path: str, *, allow_unc: bool = False, tree: bool = False) ->
 
     Args:
         path: The raw path string.
-        allow_unc: Accept any UNC path. Only for Environment image paths,
-            which SECURITY.md explicitly allows on NAS shares.
 
     Raises:
         ValueError: If path is empty, contains a null byte, or is a
@@ -213,7 +223,7 @@ def normalise_path(path: str, *, allow_unc: bool = False, tree: bool = False) ->
     unified = path.replace("\\", "/")
     if unified.startswith(_DEVICE_PREFIXES):
         raise ValueError("Device paths are not allowed.")
-    if unified.startswith("//") and not allow_unc and not _is_under_configured_root(path):
+    if unified.startswith("//") and not _is_under_configured_root(path):
         raise ValueError("UNC network paths are not allowed.")
     if _DRIVE_RELATIVE_RE.match(path):
         raise ValueError("Drive-relative paths (e.g. 'C:folder') are not allowed, use 'C:\\folder'.")

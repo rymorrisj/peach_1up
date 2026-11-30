@@ -33,13 +33,16 @@ def app_root(tmp_path, monkeypatch):
     import backend.service.games.path_import  # noqa: F401
     import backend.service.launch.coordinator  # noqa: F401
     import backend.service.utils.backend_router  # noqa: F401
+    from backend.service.utils.path_utils import protected_locations
 
     root = tmp_path / "app"
     for name in APP_FILES:
         (root / name).parent.mkdir(parents=True, exist_ok=True)
         (root / name).write_bytes(b"app owned")
     monkeypatch.setattr(core_settings, "get_base_path", lambda: root)
-    return root
+    protected_locations.cache_clear()
+    yield root
+    protected_locations.cache_clear()
 
 
 @pytest.fixture(params=(*APP_FILES, "config/missing.yaml", "symlink"))
@@ -68,10 +71,18 @@ class TestAppOwnedPaths:
     def test_refused_whether_or_not_it_exists(self, protected_target):
         _assert_rejected(protected_target)
 
-    def test_unc_exemption_does_not_skip_the_check(self, protected_target):
-        _assert_rejected(protected_target, allow_unc=True)
-
-    @pytest.mark.parametrize("name", ["backend/main.py", "frontend", "_internal/backend", "database", "config"])
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "backend/main.py",
+            "frontend",
+            "_internal/backend",
+            "database",
+            "config",
+            "library/system/templates",
+            "library/system/templates/dosbox-x/base.conf",
+        ],
+    )
     def test_code_and_state_folders_are_refused(self, app_root, name):
         _assert_rejected(str(app_root / name))
 
@@ -84,10 +95,10 @@ class TestAppOwnedPaths:
     def test_tree_refuses_only_a_folder_that_holds_app_files(self, app_root, tmp_path):
         from backend.service.utils.path_utils import normalise_path
 
-        for holder in (app_root, tmp_path):
+        for holder in (app_root, tmp_path, app_root / "library", app_root / "library" / "system"):
             _assert_rejected(str(holder), tree=True)
-        library = app_root / "library"
-        assert normalise_path(str(library), tree=True) == library.resolve()
+        software = app_root / "library" / "software"
+        assert normalise_path(str(software), tree=True) == software.resolve()
 
     def test_import_staging_refuses_a_nested_link_and_writes_nothing(self, app_root, tmp_path):
         from fastapi import HTTPException
@@ -118,6 +129,30 @@ class TestAppOwnedPaths:
     @pytest.mark.parametrize("name", [".ENV", "CONFIG/constants.yaml", ".env::$DATA"])
     def test_other_windows_spellings_are_refused(self, app_root, name):
         _assert_rejected(str(app_root / name))
+
+
+@pytest.fixture
+def primed_protected_cache():
+    """The cache filled from the real base folder, as an earlier test leaves it."""
+    from backend.service.utils.path_utils import protected_locations
+
+    protected_locations.cache_clear()
+    protected_locations()
+
+
+class TestProtectedLocationsCache:
+    def test_app_root_clears_a_primed_cache(self, primed_protected_cache, app_root):
+        from pathlib import Path
+
+        from backend.service.media.file_cleanup import lexical_key
+        from backend.service.utils.path_utils import protected_locations
+
+        root = Path(lexical_key(str(app_root.resolve())))
+        locations = protected_locations()
+
+        assert locations
+        assert all(location.is_relative_to(root) for location in locations)
+        assert protected_locations() is locations
 
 
 class TestNormalisePath:
@@ -225,6 +260,7 @@ class TestNormalisePathRejections:
             "//./COM1",
             "\\??\\C:\\Windows",
             "\\\\?\\UNC\\attacker\\share",
+            "\\\\.\\pipe\\x",
         ],
     )
     def test_device_paths_rejected(self, monkeypatch, path):
@@ -233,13 +269,6 @@ class TestNormalisePathRejections:
         _no_configured_roots(monkeypatch)
         with pytest.raises(ValueError, match="Device"):
             normalise_path(path)
-
-    @pytest.mark.parametrize("path", ["\\\\?\\C:\\x", "\\\\.\\pipe\\x"])
-    def test_device_paths_rejected_even_with_allow_unc(self, path):
-        from backend.service.utils.path_utils import normalise_path
-
-        with pytest.raises(ValueError, match="Device"):
-            normalise_path(path, allow_unc=True)
 
     @pytest.mark.parametrize("path", ["C:foo", "c:..\\..\\Windows", "D:", "Z:relative\\x.png"])
     def test_drive_relative_rejected(self, path):
@@ -275,33 +304,27 @@ class TestNormalisePathRejections:
             normalise_path("\\\\attacker\\share\\x")
 
 
+@pytest.fixture
+def unc_no_disk(monkeypatch):
+    """Exempted UNC paths still resolve(); stub it for UNC paths only so no
+    test opens SMB. Every other path resolves normally."""
+    from pathlib import Path
+
+    real_resolve = Path.resolve
+
+    def _stub(self, *args, **kwargs):
+        if str(self).replace("\\", "/").startswith("//"):
+            return self
+        return real_resolve(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", _stub)
+
+
+@pytest.mark.usefixtures("unc_no_disk")
 class TestNormalisePathUncExemptions:
-    """The two exemptions agreed for MED-10: allow_unc=True (Environment
-    images, SECURITY.md's NAS exception) and UNC paths lexically inside an
+    """The one exemption agreed for MED-10: UNC paths lexically inside an
     operator-configured library root (a library on a mapped network drive,
     which Path.resolve() stores as UNC)."""
-
-    @pytest.fixture(autouse=True)
-    def _no_disk(self, monkeypatch):
-        """Exempted UNC paths still resolve(); stub it for UNC paths only so
-        no test opens SMB. Every other path resolves normally."""
-        from pathlib import Path
-
-        real_resolve = Path.resolve
-
-        def _stub(self, *args, **kwargs):
-            if str(self).replace("\\", "/").startswith("//"):
-                return self
-            return real_resolve(self, *args, **kwargs)
-
-        monkeypatch.setattr(Path, "resolve", _stub)
-
-    def test_allow_unc_accepts_unc(self, monkeypatch):
-        from backend.service.utils.path_utils import normalise_path
-
-        _no_configured_roots(monkeypatch)
-        result = normalise_path("\\\\nas\\images\\win98.vhd", allow_unc=True)
-        assert str(result).replace("\\", "/").endswith("nas/images/win98.vhd")
 
     def test_unc_under_configured_root_accepted(self, monkeypatch):
         from backend.service.utils.path_utils import normalise_path

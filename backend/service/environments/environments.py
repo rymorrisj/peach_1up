@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from backend.models.environment import EnvironmentItem, EnvironmentItemCreate, EnvironmentItemUpdate
 from backend.service.utils.confirmation_tokens import consume as _consume
-from backend.service.utils.path_utils import reject_protected_path
+from backend.service.utils.path_utils import is_untrusted_remote_path, resolve_under, sanitize_relative_path
 from backend.constants import DOSBOX_PLATFORMS, PC_PLATFORMS
 from backend.service.utils.platform_defaults import PROVISIONABLE_PLATFORMS
 from backend.service.utils.slug_generator import unique_slug
@@ -19,9 +19,8 @@ def _validate_image_path(path_str: str) -> Path:
     from backend.service.utils.path_utils import normalise_path
 
     try:
-        # allow_unc: Environment images may live on NAS shares (SECURITY.md,
-        # "Environment image path traversal relies on the OS trust model").
-        resolved = normalise_path(path_str, allow_unc=True)
+        # Checked twice: resolve() can expand a mapped drive or a link into UNC.
+        resolved = normalise_path(str(normalise_path(path_str)))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     if not resolved.exists():
@@ -157,10 +156,27 @@ def create_environment_item(body: EnvironmentItemCreate, db: Session) -> Environ
     return environment
 
 
-def delete_environment_item(environment_id: int, token: str, db: Session) -> None:
-    from backend.core.logger import get_logger
+def _vm_image(raw: str) -> Path | None:
+    """*raw* resolved, when it is inside emulators/86box/vms, else None."""
+    from backend.core.settings import get_base_path
 
-    logger = get_logger(__name__)
+    if not Path(raw).is_absolute() or is_untrusted_remote_path(raw):
+        return None
+    try:
+        vms = (get_base_path() / "emulators" / "86box" / "vms").resolve()
+        resolved = resolve_under(vms, raw)
+        sanitize_relative_path(resolved.relative_to(vms).as_posix())
+    except OSError, ValueError:
+        return None
+    return resolved
+
+
+def delete_environment_item(environment_id: int, token: str, db: Session) -> tuple[list[str], int]:
+    """Delete the row and, when it is inside the VM folder and no other row uses
+    it, the working image. Returns the paths removed and how many were left."""
+    from backend.core.logger import get_audit_logger
+
+    audit = get_audit_logger()
 
     if not _consume(token, "environment_item", environment_id, "delete"):
         raise HTTPException(status_code=400, detail="Invalid or expired confirmation token.")
@@ -168,8 +184,8 @@ def delete_environment_item(environment_id: int, token: str, db: Session) -> Non
     if not environment:
         raise HTTPException(status_code=404, detail="Environment not found.")
 
-    # working_image_path is the app-managed working copy created at
-    # registration/provisioning time (P2-4), safe to remove. base_image_path
+    # Only a working image inside the 86Box VM folder is app-managed and safe to
+    # remove. A user's own image anywhere else is left in place. base_image_path
     # is the user's original source image and is never modified or deleted by
     # the app (P2-4 "base is never modified"; 2026-07-05 DECISIONS.md notes
     # base/media images are "never mutated by the app, so they're never at
@@ -180,6 +196,7 @@ def delete_environment_item(environment_id: int, token: str, db: Session) -> Non
     # file (e.g. a manually-set override via PATCH). Deleting the file out
     # from under a still-live Environment would be worse than leaving an orphan,
     # so the file is only removed if no other row still points at it.
+    removed: list[str] = []
     working_path = environment.working_image_path
     if working_path:
         still_referenced = (
@@ -188,23 +205,22 @@ def delete_environment_item(environment_id: int, token: str, db: Session) -> Non
             .first()
             is not None
         )
-        if still_referenced:
-            logger.info(
-                "Environment %d deleted; working_image_path '%s' left on disk, "
-                "still referenced by another environment.",
+        image = None if still_referenced else _vm_image(working_path)
+        if image is None or not image.is_file():
+            audit.info(
+                "Environment %d delete: working image %r left on disk, %s.",
                 environment_id,
                 working_path,
+                "used by another environment" if still_referenced else "not a file in the VM folder",
             )
         else:
-            reject_protected_path(Path(working_path))
             try:
-                img = Path(working_path)
-                if img.exists():
-                    img.unlink()
-                    logger.info("Deleted working image for environment %d: %s", environment_id, img)
+                image.unlink()
+                removed.append(working_path)
+                audit.info("Deleted working image for environment %d: %r", environment_id, str(image))
             except OSError as exc:
-                logger.warning(
-                    "Could not delete working image %s for environment %d: %s",
+                audit.warning(
+                    "Could not delete working image %r for environment %d: %s",
                     working_path,
                     environment_id,
                     exc,
@@ -212,6 +228,7 @@ def delete_environment_item(environment_id: int, token: str, db: Session) -> Non
 
     db.delete(environment)
     db.commit()
+    return removed, int(bool(working_path)) - len(removed)
 
 
 def update_environment_item(environment_id: int, body: EnvironmentItemUpdate, db: Session) -> EnvironmentItem:

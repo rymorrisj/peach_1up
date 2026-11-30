@@ -83,7 +83,7 @@ def provision_86box_vm(
         from backend.service.utils.path_utils import normalise_path
         from backend.service.utils.disk_utils import has_valid_mbr
 
-        base_img = normalise_path(environment.base_image_path, allow_unc=True)
+        base_img = normalise_path(environment.base_image_path)
         if not base_img.exists():
             raise FileNotFoundError(
                 f"Base image not found: {base_img}. Ensure base_image_path is set to a valid image before provisioning."
@@ -200,7 +200,7 @@ def provision_dosbox_drive(
             "working_image_path preset, cannot provision its C: drive."
         )
 
-    target = normalise_path(environment.working_image_path, allow_unc=True)
+    target = normalise_path(environment.working_image_path)
     if target.exists():
         return None, str(target), None, None, None
 

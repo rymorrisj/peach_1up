@@ -16,6 +16,7 @@ from backend.models.environment import (
 )
 from backend.models.user import UserItem
 from backend.service.environments import environments as plat_svc
+from backend.service.media.delete import log_delete
 from backend.service.utils import confirmation_tokens
 from backend.service.utils.confirmation_tokens import TOKEN_TTL
 from backend.service.utils.platform_defaults import (
@@ -118,14 +119,16 @@ def issue_delete_token(
     }
 
 
-@router.delete("/{id}", status_code=204)
+@router.delete("/{id}")
 def delete_environment_item(
     id: int,
     confirmation_token: str = Query(...),
     db: Session = Depends(get_db),
-    _: UserItem = require_permission("can_manage_environment"),
+    active_user: UserItem = require_permission("can_manage_environment"),
 ):
-    plat_svc.delete_environment_item(id, confirmation_token, db)
+    removed, skipped = plat_svc.delete_environment_item(id, confirmation_token, db)
+    log_delete(active_user, "environment_item", id, removed)
+    return {"skipped_file_count": skipped}
 
 
 @router.post("/{id}/health")

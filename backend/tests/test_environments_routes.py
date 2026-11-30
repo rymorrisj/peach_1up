@@ -6,9 +6,17 @@ aggregate endpoints now living in backend/api/routes/health.py.
 Was test_platforms_routes.py, following platforms.py -> environments.py.
 """
 
+from pathlib import Path
+
 import pytest
 
-from backend.tests.test_normalise_path import app_root, protected_target  # noqa: F401, shared fixtures
+from backend.tests.test_normalise_path import (  # noqa: F401, shared fixtures and helpers
+    _configured_library_root,
+    _no_configured_roots,
+    app_root,
+    protected_target,
+    unc_no_disk,
+)
 
 
 def _owner_user():
@@ -329,10 +337,39 @@ class TestDeleteEnvironment:
         token = token_resp.json()["confirmation_token"]
 
         del_resp = c.delete(f"/api/v1/environment-items/{env_id}", params={"confirmation_token": token})
-        assert del_resp.status_code == 204
+        assert del_resp.status_code == 200, del_resp.text
+        assert del_resp.json() == {"skipped_file_count": 0}
 
         from backend.models.environment import EnvironmentItem
 
+        assert db.get(EnvironmentItem, env_id) is None
+
+    @pytest.mark.parametrize(
+        "name,skipped",
+        [
+            ("emulators/86box/vms/win98-box/disk.vhd", 0),
+            ("library/system/os/dos/dos.img", 1),
+            ("../outside.img", 1),
+            (".env", 1),
+            ("emulators/86box/vms/../outside-vms.img", 1),
+        ],
+    )
+    def test_delete_removes_only_an_image_inside_the_vm_folder(self, client, app_root, name, skipped):  # noqa: F811
+        from backend.models.environment import EnvironmentItem
+
+        c, db = client
+        image = (app_root / name).resolve()
+        image.parent.mkdir(parents=True, exist_ok=True)
+        image.write_bytes(b"image")
+        environment = _make_environment(db, working_image_path=str(app_root / name))
+        env_id = environment.id
+        token = c.post(f"/api/v1/environment-items/{env_id}/confirm-delete").json()["confirmation_token"]
+
+        resp = c.delete(f"/api/v1/environment-items/{env_id}", params={"confirmation_token": token})
+
+        assert resp.status_code == 200, resp.text
+        assert resp.json() == {"skipped_file_count": skipped}
+        assert image.exists() is bool(skipped)
         assert db.get(EnvironmentItem, env_id) is None
 
     def test_requires_can_manage_environment_permission(self, client):
@@ -381,19 +418,70 @@ class TestAppOwnedPaths:
 
         assert caught.value.status_code == 422
 
-    def test_delete_refuses_a_stored_app_owned_working_image(self, client, app_root):  # noqa: F811
+
+class TestUncImagePaths:
+    ROOT = "\\\\nas\\share\\library"
+
+    @pytest.mark.parametrize("field", ["base_image_path", "working_image_path"])
+    def test_create_and_update_refuse_unc_outside_a_library_root(self, client, monkeypatch, field):
         from backend.models.environment import EnvironmentItem
 
         c, db = client
-        environment = _make_environment(db, working_image_path=str(app_root / ".env"))
-        env_id = environment.id
-        token = c.post(f"/api/v1/environment-items/{env_id}/confirm-delete").json()["confirmation_token"]
+        _configured_library_root(monkeypatch, self.ROOT)
+        outside = "\\\\nas\\other\\win98.vhd"
+        body = {"name": "Win98 Box", "platform": "win98", "emulator_slug": "86box", field: outside}
+        created = c.post("/api/v1/environment-items", json=body)
+        assert db.query(EnvironmentItem).count() == 0
+        environment = _make_environment(db)
+        updated = c.patch(f"/api/v1/environment-items/{environment.id}", json={field: outside})
 
-        resp = c.delete(f"/api/v1/environment-items/{env_id}", params={"confirmation_token": token})
+        for resp in (created, updated):
+            assert resp.status_code == 400, resp.text
+            assert resp.json() == {"detail": "UNC network paths are not allowed."}
 
-        assert resp.status_code == 422, resp.text
-        assert (app_root / ".env").is_file()
-        assert db.get(EnvironmentItem, env_id) is not None
+    def test_create_and_update_accept_unc_under_a_library_root(self, client, monkeypatch, unc_no_disk):  # noqa: F811
+        c, _ = client
+        _configured_library_root(monkeypatch, self.ROOT)
+        for name in ("exists", "is_file"):
+            real = getattr(Path, name)
+
+            def _present(path, *args, _real=real, **kwargs):
+                return str(path).replace("\\", "/").startswith("//") or _real(path, *args, **kwargs)
+
+            monkeypatch.setattr(Path, name, _present)
+        body = {
+            "name": "Win98 Box",
+            "platform": "win98",
+            "emulator_slug": "86box",
+            "working_image_path": self.ROOT + "\\os\\win98.vhd",
+        }
+
+        created = c.post("/api/v1/environment-items", json=body)
+        assert created.status_code == 201, created.text
+        updated = c.patch(
+            f"/api/v1/environment-items/{created.json()['id']}",
+            json={"base_image_path": self.ROOT + "\\os\\win98.iso"},
+        )
+
+        assert updated.status_code == 200, updated.text
+
+    @pytest.mark.parametrize("field", ["working_image_path", "base_image_path"])
+    def test_launch_refuses_a_stored_unc_image_outside_a_library_root(self, monkeypatch, field):
+        import asyncio
+
+        from fastapi import HTTPException
+
+        from backend.service.launch import coordinator
+        from backend.service.launch.launch_spec import LaunchSpec
+        from backend.service.media.file_access import PATH_REJECTED
+
+        _no_configured_roots(monkeypatch)
+        spec = LaunchSpec(slug="box86", platform="win98", **{field: Path("//attacker/share/x.vhd")})
+
+        with pytest.raises(HTTPException) as caught:
+            asyncio.run(coordinator.launch(spec, db=None))
+
+        assert (caught.value.status_code, caught.value.detail) == (422, PATH_REJECTED)
 
 
 # ---------------------------------------------------------------------------

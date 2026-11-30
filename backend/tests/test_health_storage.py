@@ -52,10 +52,12 @@ def client(tmp_path, mem_db_session, monkeypatch):
     from backend.core.database import get_db
     from backend.core.dependencies import get_active_user
     import backend.core.settings as settings_mod
+    from backend.service.utils.path_utils import protected_locations
 
     base = tmp_path / "base"
     base.mkdir()
     monkeypatch.setattr(settings_mod, "get_base_path", lambda: base)
+    protected_locations.cache_clear()
 
     app = FastAPI()
     app.include_router(health.router)
@@ -64,6 +66,7 @@ def client(tmp_path, mem_db_session, monkeypatch):
 
     with TestClient(app) as c:
         yield c, mem_db_session, base
+    protected_locations.cache_clear()
 
 
 class TestStorageCache:

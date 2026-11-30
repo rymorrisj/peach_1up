@@ -14,7 +14,7 @@ init_settings()
 # call get_settings() at import time): get_settings() raises RuntimeError
 # if settings are not yet initialised. Hence the imports below are deliberately
 # not at the top of the file. pyproject.toml ignores E402 for this file.
-from backend.core.logger import get_logger
+from backend.core.logger import get_audit_logger, get_logger
 
 logger = get_logger(__name__)
 
@@ -174,7 +174,7 @@ async def spa_fallback(full_path: str):
             sanitize_relative_path(unquote(relative))
             asset = resolve_under(frontend_dist, *sanitize_relative_path(relative))
         except ValueError:
-            logger.warning("Refused unsafe frontend path %r", full_path)
+            get_audit_logger().warning("Refused unsafe frontend path %r", full_path)
             return Response(status_code=404)
         if asset.is_file():
             return FileResponse(asset)

@@ -501,6 +501,19 @@ def _assert_refused(resp, secret: bytes = b"secret"):
 
 
 class TestSpaFallback:
+    def test_a_refusal_reaches_the_audit_log(self, spa, monkeypatch):
+        from backend.tests.test_audit_logging import _capture
+
+        client, _ = spa
+        parent, handler = _capture(monkeypatch)
+        try:
+            _assert_refused(client.get("/C:outside.txt"))
+        finally:
+            parent.removeHandler(handler)
+
+        lines = [r.getMessage() for r in handler.records if r.name == "backend.audit"]
+        assert lines == ["Refused unsafe frontend path 'C:outside.txt'"]
+
     def test_asset_inside_dist_is_served(self, spa):
         client, _ = spa
 
