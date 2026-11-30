@@ -182,7 +182,7 @@ def import_from_path(
     _enforce_rate_limit("library-path-import", request, _PATH_IMPORT_RATE_LIMIT, _PATH_IMPORT_RATE_WINDOW_SECONDS)
 
     try:
-        resolved = normalise_path(body.source_path)
+        resolved = normalise_path(body.source_path, tree=True)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 

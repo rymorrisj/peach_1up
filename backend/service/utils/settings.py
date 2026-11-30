@@ -48,7 +48,7 @@ class Setting(NamedTuple):
     """One settings key. Only *writable* keys are accepted by PATCH /api/v1/settings."""
 
     type: Literal["str", "bool", "int", "path", "list", "dict"]
-    owner_only: bool = False
+    owner_only: bool = True
     writable: bool = False
     # An owner_only key that non-owners may still read, never write.
     shared_read: bool = False
@@ -59,31 +59,31 @@ class Setting(NamedTuple):
 
 
 # Every settings and .env secret key the app knows, apart from the per-emulator
-# sandbox_{slug}_{field} booleans. Secrets and what depends on them are owner only.
+# sandbox_{slug}_{field} booleans. All are global. Secrets are not shared_read.
 SETTINGS: dict[str, Setting] = {
     **dict.fromkeys(
         ("LIBRARY_PATH", "SOFTWARE_PATH", "MEDIA_PATH", "OS_PATH", "ROMS_PATH", "PROFILES_PATH"),
-        Setting("path", writable=True),
+        Setting("path", writable=True, shared_read=True),
     ),
-    "PIN_PEPPER": Setting("str", owner_only=True),
-    "THEGAMESDB_API_KEY": Setting("str", owner_only=True, writable=True),
-    "AI_API_KEY": Setting("str", owner_only=True, writable=True),
-    "IGDB_CLIENT_ID": Setting("str", owner_only=True, writable=True),
-    "IGDB_CLIENT_SECRET": Setting("str", owner_only=True, writable=True),
-    "igdb_access_token": Setting("str", owner_only=True),
-    "igdb_access_token_expires_at": Setting("int", owner_only=True),
-    "metadata_provider": Setting("str", owner_only=True, writable=True, shared_read=True),
-    "metadata_fetch_enabled": Setting("bool", owner_only=True, writable=True, shared_read=True),
-    "delete_media_on_removal": Setting("bool", writable=True),
-    "delete_original_on_upload": Setting("bool", writable=True),
-    "launch_history_retention": Setting("str", writable=True),
-    "suppress_confirmations": Setting("list", writable=True),
-    "reset_db": Setting("bool"),
-    "ALLOW_NETWORK_ACCESS": Setting("bool"),
-    "rating_ordinals": Setting("dict"),
-    "UPLOAD_MAX_BYTES": Setting("int"),
-    "UPLOAD_CHUNK_MAX_BYTES": Setting("int"),
-    "UPLOAD_TMP_TTL_SECONDS": Setting("int"),
+    "PIN_PEPPER": Setting("str"),
+    "THEGAMESDB_API_KEY": Setting("str", writable=True),
+    "AI_API_KEY": Setting("str", writable=True),
+    "IGDB_CLIENT_ID": Setting("str", writable=True),
+    "IGDB_CLIENT_SECRET": Setting("str", writable=True),
+    "igdb_access_token": Setting("str"),
+    "igdb_access_token_expires_at": Setting("int"),
+    "metadata_provider": Setting("str", writable=True, shared_read=True),
+    "metadata_fetch_enabled": Setting("bool", writable=True, shared_read=True),
+    "delete_media_on_removal": Setting("bool", writable=True, shared_read=True),
+    "delete_original_on_upload": Setting("bool", writable=True, shared_read=True),
+    "launch_history_retention": Setting("str", writable=True, shared_read=True),
+    "suppress_confirmations": Setting("list", writable=True, shared_read=True),
+    "reset_db": Setting("bool", shared_read=True),
+    "ALLOW_NETWORK_ACCESS": Setting("bool", shared_read=True),
+    "rating_ordinals": Setting("dict", shared_read=True),
+    "UPLOAD_MAX_BYTES": Setting("int", shared_read=True),
+    "UPLOAD_CHUNK_MAX_BYTES": Setting("int", shared_read=True),
+    "UPLOAD_TMP_TTL_SECONDS": Setting("int", shared_read=True),
 }
 
 # Path keys, whose values are resolved to absolute paths at load time.

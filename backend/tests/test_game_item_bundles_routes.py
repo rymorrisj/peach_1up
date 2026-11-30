@@ -19,6 +19,8 @@ overrides, as in test_dependencies_content_rating.py.
 import pytest
 from sqlmodel import select
 
+from backend.tests.test_normalise_path import app_root, protected_target  # noqa: F401, shared fixtures
+
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -225,6 +227,45 @@ class TestImportFromPath:
         assert job["status"] == "done", job
         assert job["result"]["title"] == "Game"
 
+    def test_app_owned_source_is_refused_for_the_owner(self, client, protected_target):  # noqa: F811
+        c, db, app, _ = client
+        _set_active_user(app, _make_user(db, is_owner=True))
+
+        resp = c.post(
+            "/api/v1/game-items/import-from-path",
+            json={"source_path": protected_target, "title": "Mine", "delete_original": True},
+        )
+
+        assert resp.status_code == 422, resp.text
+        assert resp.json() == {"detail": "This path cannot be used."}
+
+    def test_folder_holding_the_app_is_refused(self, client, app_root, tmp_path):  # noqa: F811
+        c, db, app, _ = client
+        _set_active_user(app, _make_user(db, is_owner=True))
+
+        resp = c.post("/api/v1/game-items/import-from-path", json={"source_path": str(tmp_path), "title": "All"})
+
+        assert resp.status_code == 422, resp.text
+        assert (app_root / ".env").is_file()
+
+    def test_file_on_another_drive_still_imports(self, client, app_root, tmp_path, monkeypatch):  # noqa: F811
+        from backend.api.routes import game_item_bundles
+
+        c, db, app, _ = client
+        other_drive = tmp_path / "other_drive"
+        other_drive.mkdir()
+        source_file = other_drive / "game.iso"
+        source_file.write_bytes(b"not a real iso but enough bytes")
+        monkeypatch.setattr(game_item_bundles, "allowed_browse_roots", lambda: [other_drive.resolve()])
+        _set_active_user(app, _make_user(db, is_owner=True))
+
+        resp = c.post("/api/v1/game-items/import-from-path", json={"source_path": str(source_file), "title": "Game"})
+
+        assert resp.status_code == 202, resp.text
+        job = c.get(f"/api/v1/jobs/{resp.json()['job_id']}").json()
+        assert job["status"] == "done", job
+        assert source_file.is_file()
+
     def test_hidden_owned_source_is_refused_for_a_capped_user_and_allowed_for_the_owner(self, client):
         from backend.core import jobs
 
@@ -306,6 +347,26 @@ class TestScanImport:
 
         created = db.exec(select(GameItemBundle).where(GameItemBundle.title == "Game")).first()
         assert created is not None
+
+    @pytest.mark.parametrize(
+        ("url", "body"),
+        [
+            ("/api/v1/game-items", lambda path: {"file_path": path, "title": "Mine"}),
+            ("/api/v1/game-items/scan/import", lambda path: {"selected": [{"path": path, "title": "Mine"}]}),
+        ],
+        ids=["create", "scan-import"],
+    )
+    def test_app_owned_path_is_refused_for_the_owner(self, client, protected_target, url, body):  # noqa: F811
+        from backend.models.game import GameItemBundle
+
+        c, db, app = client
+        _set_active_user(app, _make_user(db, is_owner=True))
+
+        resp = c.post(url, json=body(protected_target))
+
+        assert resp.status_code == 422, resp.text
+        assert resp.json() == {"detail": "This path cannot be used."}
+        assert db.query(GameItemBundle).count() == 0
 
     def test_hidden_owned_path_refuses_the_whole_batch_for_a_capped_user(self, client, tmp_path):
         from backend.models.game import GameItemBundle

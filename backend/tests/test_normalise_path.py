@@ -9,9 +9,115 @@ paths outside configured roots is ``path_utils.is_within_roots``, called by
 GET /api/v1/filesystem/browse, the closest equivalent to a "scan endpoint"
 that accepts an arbitrary path. browse()'s own listing behaviour lives in
 test_filesystem_browse.py.
+
+Also reject_protected_path, which keeps absolute-path inputs away from the app's
+own files. The app_root and protected_target fixtures here are shared with the
+route tests of every call site.
 """
 
+import sys
+
 import pytest
+
+from backend.tests.test_game_items import _symlink_or_skip
+
+APP_FILES = (".env", "database/data/peach1up.db", "config/constants.yaml", "logs/app.log")
+
+
+@pytest.fixture
+def app_root(tmp_path, monkeypatch):
+    """A stand-in app folder, so no test can ever touch the real .env or database."""
+    import backend.core.settings as core_settings
+
+    # Some modules read get_base_path at import time, so load them before the patch.
+    import backend.service.games.path_import  # noqa: F401
+    import backend.service.launch.coordinator  # noqa: F401
+    import backend.service.utils.backend_router  # noqa: F401
+
+    root = tmp_path / "app"
+    for name in APP_FILES:
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_bytes(b"app owned")
+    monkeypatch.setattr(core_settings, "get_base_path", lambda: root)
+    return root
+
+
+@pytest.fixture(params=(*APP_FILES, "config/missing.yaml", "symlink"))
+def protected_target(request, app_root, tmp_path) -> str:
+    """One path that must be refused: an app file, a missing file inside an app
+    folder, or an innocent looking link to .env."""
+    if request.param != "symlink":
+        return str(app_root / request.param)
+    link = tmp_path / "innocent.iso"
+    _symlink_or_skip(link, app_root / ".env")
+    return str(link)
+
+
+def _assert_rejected(raw: str, **kwargs) -> None:
+    from fastapi import HTTPException
+
+    from backend.service.media.file_access import PATH_REJECTED
+    from backend.service.utils.path_utils import normalise_path
+
+    with pytest.raises(HTTPException) as caught:
+        normalise_path(raw, **kwargs)
+    assert (caught.value.status_code, caught.value.detail) == (422, PATH_REJECTED)
+
+
+class TestAppOwnedPaths:
+    def test_refused_whether_or_not_it_exists(self, protected_target):
+        _assert_rejected(protected_target)
+
+    def test_unc_exemption_does_not_skip_the_check(self, protected_target):
+        _assert_rejected(protected_target, allow_unc=True)
+
+    @pytest.mark.parametrize("name", ["backend/main.py", "frontend", "_internal/backend", "database", "config"])
+    def test_code_and_state_folders_are_refused(self, app_root, name):
+        _assert_rejected(str(app_root / name))
+
+    @pytest.mark.parametrize("name", ["", "library/software/games/doom.iso", "emulators/86box/vms/a/disk.vhd"])
+    def test_app_root_and_unlisted_folders_under_it_are_allowed(self, app_root, name):
+        from backend.service.utils.path_utils import normalise_path
+
+        assert normalise_path(str(app_root / name)) == (app_root / name).resolve()
+
+    def test_tree_refuses_only_a_folder_that_holds_app_files(self, app_root, tmp_path):
+        from backend.service.utils.path_utils import normalise_path
+
+        for holder in (app_root, tmp_path):
+            _assert_rejected(str(holder), tree=True)
+        library = app_root / "library"
+        assert normalise_path(str(library), tree=True) == library.resolve()
+
+    def test_import_staging_refuses_a_nested_link_and_writes_nothing(self, app_root, tmp_path):
+        from fastapi import HTTPException
+
+        from backend.service.games.path_import import stage_from_source
+
+        source = tmp_path / "incoming"
+        source.mkdir()
+        _symlink_or_skip(source / "game.iso", app_root / ".env")
+        games = tmp_path / "games"
+
+        with pytest.raises(HTTPException) as caught:
+            stage_from_source(source, "Game", games, move=True)
+
+        assert caught.value.status_code == 422
+        assert source.is_dir()
+        assert not games.exists()
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="junctions exist only on Windows")
+    def test_junction_into_an_app_folder_is_refused(self, app_root, tmp_path):
+        import _winapi
+
+        _winapi.CreateJunction(str(app_root / "config"), str(tmp_path / "linked"))
+
+        _assert_rejected(str(tmp_path / "linked" / "constants.yaml"))
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="paths are case sensitive off Windows")
+    @pytest.mark.parametrize("name", [".ENV", "CONFIG/constants.yaml", ".env::$DATA"])
+    def test_other_windows_spellings_are_refused(self, app_root, name):
+        _assert_rejected(str(app_root / name))
 
 
 class TestNormalisePath:

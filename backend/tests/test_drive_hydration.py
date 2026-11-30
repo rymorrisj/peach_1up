@@ -14,6 +14,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from backend.tests.test_normalise_path import app_root  # noqa: F401, shared fixture
+
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -229,6 +231,21 @@ class TestHydrateDriveForEntity:
             from backend.service.launch.drive_hydration import hydrate_drive_for_entity
 
             hydrate_drive_for_entity(entity, db=MagicMock())
+
+    def test_folder_holding_app_files_is_never_copied(self, tmp_path, app_root):  # noqa: F811
+        from fastapi import HTTPException
+
+        from backend.service.launch.drive_hydration import hydrate_drive_for_entity
+
+        img = tmp_path / "game.img"
+        img.write_bytes(b"existing image")
+        entity = _make_entity(folder_path=str(app_root), drive=_make_drive(image_path=str(img)))
+
+        with pytest.raises(HTTPException) as caught:
+            hydrate_drive_for_entity(entity, db=MagicMock())
+
+        assert caught.value.status_code == 422
+        assert img.read_bytes() == b"existing image"
 
     def test_fat_copy_path_triggered_for_uninstalled_dos_entity(self, tmp_path, monkeypatch):
         """On first launch of a DOS loose-file item:

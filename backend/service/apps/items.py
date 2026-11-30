@@ -67,7 +67,7 @@ def create_app_item_bundle(body: AppItemBundleCreate, db: Session) -> AppItemBun
         raise HTTPException(status_code=404, detail="Environment not found.")
 
     try:
-        resolved = normalise_path(body.file_path)
+        resolved = normalise_path(body.file_path, tree=True)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if not _in_permitted_roots(resolved):

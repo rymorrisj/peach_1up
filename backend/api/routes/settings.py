@@ -302,7 +302,8 @@ def get_owner_status(db: Session = Depends(get_db)):
 
 
 @router.post("/library-path")
-def set_library_path(body: LibraryPathBody, _: UserItem = require_permission("can_manage_settings")):
+def set_library_path(body: LibraryPathBody, active_user: UserItem = require_permission("can_manage_settings")):
+    _check_owner_only_keys({body.key.upper(): body.path}, active_user)
     try:
         resolved = _require_directory(body.path)
     except ValueError as exc:

@@ -51,6 +51,7 @@ def hydrate_drive_for_entity(entity: "LaunchableEntity", db: "Session") -> "Driv
     from backend.models.game import GameItem
     from backend.service.utils.drive_utils import compute_drive_size_mb, create_drive_for_collection
     from backend.constants import DOSBOX_PLATFORMS
+    from backend.service.utils.path_utils import normalise_path
 
     drive = entity.drive
 
@@ -83,7 +84,7 @@ def hydrate_drive_for_entity(entity: "LaunchableEntity", db: "Session") -> "Driv
         # media_path is a single resolved launch file (items.py reassigns it at
         # add time); folder_path is the loose-file source directory to size from
         # and copy in full.
-        src_dir = Path(entity.folder_path)
+        src_dir = normalise_path(entity.folder_path, tree=True)
         if not drive.image_path:
             raise RuntimeError(f"Drive id={drive.id!r} has no image_path, re-add the library item.")
         img_path = Path(drive.image_path)

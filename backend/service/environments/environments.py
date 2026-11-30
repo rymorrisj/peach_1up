@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from backend.models.environment import EnvironmentItem, EnvironmentItemCreate, EnvironmentItemUpdate
 from backend.service.utils.confirmation_tokens import consume as _consume
+from backend.service.utils.path_utils import reject_protected_path
 from backend.constants import DOSBOX_PLATFORMS, PC_PLATFORMS
 from backend.service.utils.platform_defaults import PROVISIONABLE_PLATFORMS
 from backend.service.utils.slug_generator import unique_slug
@@ -195,6 +196,7 @@ def delete_environment_item(environment_id: int, token: str, db: Session) -> Non
                 working_path,
             )
         else:
+            reject_protected_path(Path(working_path))
             try:
                 img = Path(working_path)
                 if img.exists():

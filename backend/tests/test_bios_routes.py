@@ -10,6 +10,9 @@ tmp_path.
 
 import pytest
 
+from backend.tests.test_game_items import _symlink_or_skip
+from backend.tests.test_normalise_path import app_root, protected_target  # noqa: F401, shared fixtures
+
 
 def _owner_user():
     from backend.models.user import UserItem
@@ -117,6 +120,34 @@ class TestPlaceRoute:
         c, tmp_path = client
         resp = c.post("/api/v1/bios/ps1-bios/place", data={"source_path": str(tmp_path / "missing")})
         assert resp.status_code == 400
+
+    def test_app_owned_source_path_is_422(self, client, protected_target):  # noqa: F811
+        c, tmp_path = client
+
+        resp = c.post("/api/v1/bios/ps1-bios/place", data={"source_path": protected_target})
+
+        assert resp.status_code == 422, resp.text
+        assert resp.json() == {"detail": "This path cannot be used."}
+        assert not (tmp_path / "test-bios").exists()
+
+    def test_source_folder_holding_the_app_is_422(self, client, app_root):  # noqa: F811
+        c, tmp_path = client
+
+        resp = c.post("/api/v1/bios/ps1-bios/place", data={"source_path": str(app_root)})
+
+        assert resp.status_code == 422, resp.text
+        assert not (tmp_path / "test-bios").exists()
+
+    def test_link_to_an_app_file_inside_the_source_folder_is_422(self, client, app_root):  # noqa: F811
+        c, tmp_path = client
+        src_dir = tmp_path / "src"
+        src_dir.mkdir()
+        _symlink_or_skip(src_dir / "scph1001.bin", app_root / ".env")
+
+        resp = c.post("/api/v1/bios/ps1-bios/place", data={"source_path": str(src_dir)})
+
+        assert resp.status_code == 422, resp.text
+        assert not (tmp_path / "test-bios" / "scph1001.bin").exists()
 
     def test_requires_admin_permission(self, client):
         c, tmp_path = client

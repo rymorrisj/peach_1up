@@ -344,7 +344,7 @@ def _media_read_grants(spec: "LaunchSpec", has_persistent_drive: bool) -> list[B
         # MOUNT exposes the whole parent directory as a drive (see the
         # ".exe"/".bat" branches of _build_drive_mount_lines above); the DOS
         # program can reference sibling files in it by relative path.
-        return [BrokerFile(path=str(normalise_path(str(media_path.parent))), access="r", mode="grant")]
+        return [BrokerFile(path=str(normalise_path(str(media_path.parent), tree=True)), access="r", mode="grant")]
 
     return [BrokerFile(path=str(normalise_path(str(media_path))), access="r", mode="secure")]
 
@@ -683,8 +683,8 @@ def launch(spec: "LaunchSpec") -> Tuple[SandboxProcess, WindowsJobObject]:
             # redirect the grant to a tree the user never named. Environment
             # image paths are deliberately allowed anywhere on the host
             # (SECURITY.md, "Environment image path traversal relies on OS trust
-            # model"), so this is canonicalisation, NOT a containment check.
-            # No location is rejected here. provision_dosbox_drive already
+            # model"), so this is NOT a containment check. Only app-owned
+            # locations are rejected. provision_dosbox_drive already
             # normalises the same value at provision time; re-doing it at the
             # point of use follows SECURITY.md's "validated inputs must be
             # checked again at the point of use" rule.

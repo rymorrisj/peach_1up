@@ -6,9 +6,12 @@ operation. This module is the single choke-point for that normalisation.
 """
 
 import ntpath
+import os
 import re
 from collections.abc import Sequence
 from pathlib import Path, PurePath, PureWindowsPath
+
+from fastapi import HTTPException
 
 
 def safe_basename(filename: str, *, fallback: str = "upload") -> str:
@@ -143,7 +146,31 @@ def is_untrusted_remote_path(path: str) -> bool:
     return unified.startswith("//") and not _is_under_configured_root(path)
 
 
-def normalise_path(path: str, *, allow_unc: bool = False) -> Path:
+# The app's own files and folders under get_base_path(). The base folder is not
+# listed, because the development library lives inside it.
+_APP_CODE = ("_internal", "assets", "backend", "docs", "frontend", "scripts", "services", "shared", "tools", "wincage")
+_APP_STATE = (".env", ".git", ".venv", "config", "database", "logs")
+_APP_LAUNCHERS = ("build.bat", "peach1up.exe", "peach1up_launcher.py", "reset_owner.bat", "start.bat", "Uninstall.exe")
+
+
+def reject_protected_path(path: Path, *, tree: bool = False) -> None:
+    """422 PATH_REJECTED when *path* resolves to one of the app's own files or
+    into one of its folders and, with *tree*, when it holds one."""
+    from backend.core.logger import get_logger
+    from backend.core.settings import get_base_path
+    from backend.service.media.file_access import PATH_REJECTED
+    from backend.service.media.file_cleanup import lexical_key
+
+    owned = [get_base_path() / name for name in (*_APP_CODE, *_APP_STATE, *_APP_LAUNCHERS)]
+    target, *roots = [Path(lexical_key(str(item.resolve()))) for item in (path, *owned)]
+    # Past the drive, Windows allows ":" only in a stream name, another spelling of a file.
+    stream = os.name == "nt" and any(":" in part for part in target.parts[1:])
+    if stream or is_within_roots(target, roots) or (tree and any(root.is_relative_to(target) for root in roots)):
+        get_logger(__name__).warning("Rejected app-internal path %r", str(path))
+        raise HTTPException(status_code=422, detail=PATH_REJECTED)
+
+
+def normalise_path(path: str, *, allow_unc: bool = False, tree: bool = False) -> Path:
     """Normalise a user-supplied path to an absolute resolved Path.
 
     The result is a canonical absolute path, independent of the terminal it was
@@ -166,6 +193,7 @@ def normalise_path(path: str, *, allow_unc: bool = False) -> Path:
         6. Git Bash / MSYS2 virtual path translation.
         7. Absolute resolution via ``Path.resolve()``, eliminates ``..``
            segments and relative references.
+        8. App-owned location rejection by reject_protected_path (422), given *tree*.
 
     Args:
         path: The raw path string.
@@ -194,7 +222,9 @@ def normalise_path(path: str, *, allow_unc: bool = False) -> Path:
     if re.match(r"^/[a-zA-Z]/", path):
         path = f"{path[1].upper()}:{path[2:]}"
 
-    return Path(path).resolve()
+    resolved = Path(path).resolve()
+    reject_protected_path(resolved, tree=tree)
+    return resolved
 
 
 def allowed_browse_roots() -> list[Path]:

@@ -8,6 +8,8 @@ Was test_platforms_routes.py, following platforms.py -> environments.py.
 
 import pytest
 
+from backend.tests.test_normalise_path import app_root, protected_target  # noqa: F401, shared fixtures
+
 
 def _owner_user():
     from backend.models.user import UserItem
@@ -342,6 +344,56 @@ class TestDeleteEnvironment:
 
         resp = c.post(f"/api/v1/environment-items/{environment.id}/confirm-delete")
         assert resp.status_code == 403
+
+
+class TestAppOwnedPaths:
+    @pytest.mark.parametrize("field", ["base_image_path", "working_image_path"])
+    def test_create_and_update_refuse_an_app_owned_image(self, client, protected_target, field):  # noqa: F811
+        from backend.models.environment import EnvironmentItem
+
+        c, db = client
+        body = {"name": "Win98 Box", "platform": "win98", "emulator_slug": "86box", field: protected_target}
+        created = c.post("/api/v1/environment-items", json=body)
+        assert db.query(EnvironmentItem).count() == 0
+        environment = _make_environment(db)
+        updated = c.patch(f"/api/v1/environment-items/{environment.id}", json={field: protected_target})
+
+        for resp in (created, updated):
+            assert resp.status_code == 422, resp.text
+            assert resp.json() == {"detail": "This path cannot be used."}
+        db.refresh(environment)
+        assert getattr(environment, field) is None
+
+    @pytest.mark.parametrize("field", ["config_path", "working_image_path", "base_image_path"])
+    def test_launch_refuses_a_stored_app_owned_path(self, protected_target, field):  # noqa: F811
+        import asyncio
+        from pathlib import Path
+
+        from fastapi import HTTPException
+
+        from backend.service.launch import coordinator
+        from backend.service.launch.launch_spec import LaunchSpec
+
+        spec = LaunchSpec(slug="box86", platform="win98", **{field: Path(protected_target)})
+
+        with pytest.raises(HTTPException) as caught:
+            asyncio.run(coordinator.launch(spec, db=None))
+
+        assert caught.value.status_code == 422
+
+    def test_delete_refuses_a_stored_app_owned_working_image(self, client, app_root):  # noqa: F811
+        from backend.models.environment import EnvironmentItem
+
+        c, db = client
+        environment = _make_environment(db, working_image_path=str(app_root / ".env"))
+        env_id = environment.id
+        token = c.post(f"/api/v1/environment-items/{env_id}/confirm-delete").json()["confirmation_token"]
+
+        resp = c.delete(f"/api/v1/environment-items/{env_id}", params={"confirmation_token": token})
+
+        assert resp.status_code == 422, resp.text
+        assert (app_root / ".env").is_file()
+        assert db.get(EnvironmentItem, env_id) is not None
 
 
 # ---------------------------------------------------------------------------

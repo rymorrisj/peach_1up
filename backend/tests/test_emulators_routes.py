@@ -25,6 +25,8 @@ way test_emulator_catalog.py does it instead of running settings.init().
 
 import pytest
 
+from backend.tests.test_normalise_path import app_root, protected_target  # noqa: F401, shared fixtures
+
 REAL_SLUG = "dosbox-x"  # config/emulators/dosbox-x.toml exists on disk
 
 
@@ -82,6 +84,28 @@ def _set_active_user(app, user):
     from backend.core.dependencies import get_active_user
 
     app.dependency_overrides[get_active_user] = lambda: user
+
+
+@pytest.mark.parametrize("field", ["bootrom", "flashrom", "hdd_image", "eeprom_image"])
+def test_xemu_asset_path_refuses_an_app_owned_path(
+    http_client,
+    monkeypatch,
+    tmp_path,
+    protected_target,  # noqa: F811
+    field,
+):
+    from backend.api.routes import emulators
+
+    c, db, app = http_client
+    toml_path = tmp_path / "xemu.toml"
+    monkeypatch.setattr(emulators, "_xemu_toml_path", lambda: toml_path)
+    _set_active_user(app, _make_user(db, is_owner=True))
+
+    resp = c.patch("/api/v1/emulator-items/xemu/asset-paths", json={field: protected_target})
+
+    assert resp.status_code == 422, resp.text
+    assert resp.json() == {"detail": "This path cannot be used."}
+    assert not toml_path.exists()
 
 
 # ---------------------------------------------------------------------------

@@ -13,8 +13,10 @@ PIN hash. GET /owner-status is covered in test_owner_guard.py. Covers:
     - path keys on PATCH /settings: LIBRARY_PATH must be an existing
       directory, every path key refuses blank and malformed values (422), and
       a refused batch changes no stored value
-    - owner_only keys: 403 for a non-owner before any validation or write, and
+    - owner_only keys (every registry key): 403 for a non-owner before any
+      validation or write, on PATCH /settings and POST /library-path, and
       writable by the owner
+    - path settings that point at the app's own files are refused (422)
     - owner_only keys on reads: omitted for a non-owner unless marked
       shared_read, and stored secrets omitted for everyone
     - unknown keys, control characters in .env values and boolean secrets are
@@ -46,6 +48,7 @@ from types import SimpleNamespace
 import pytest
 
 from backend.tests.test_env_secrets import isolated_env  # noqa: F401, shared fixture
+from backend.tests.test_normalise_path import app_root, protected_target  # noqa: F401, shared fixtures
 
 
 @pytest.fixture
@@ -117,7 +120,11 @@ def stored_settings(http_client, monkeypatch, tmp_path):
         _set_active_user(app, _make_user(db, is_owner=owner, can_manage_settings=True))
         return c.patch("/api/v1/settings", json={"updates": updates})
 
-    return SimpleNamespace(patch=_patch, state=state, before=before, writes=writes)
+    def _library_path(key, path, *, owner=False):
+        _set_active_user(app, _make_user(db, is_owner=owner, can_manage_settings=True))
+        return c.post("/api/v1/settings/library-path", json={"key": key, "path": path})
+
+    return SimpleNamespace(patch=_patch, library_path=_library_path, state=state, before=before, writes=writes)
 
 
 # ---------------------------------------------------------------------------
@@ -216,7 +223,7 @@ class TestPatchSettingsGate:
 
     def test_disallowed_key_rejected_with_403(self, http_client):
         c, db, app = http_client
-        _set_active_user(app, _make_user(db, can_manage_settings=True))
+        _set_active_user(app, _make_user(db, is_owner=True))
 
         resp = c.patch("/api/v1/settings", json={"updates": {"ALLOW_NETWORK_ACCESS": True}})
 
@@ -224,7 +231,7 @@ class TestPatchSettingsGate:
 
     def test_invalid_launch_history_retention_rejected_with_422(self, http_client):
         c, db, app = http_client
-        _set_active_user(app, _make_user(db, can_manage_settings=True))
+        _set_active_user(app, _make_user(db, is_owner=True))
 
         resp = c.patch("/api/v1/settings", json={"updates": {"launch_history_retention": "not-a-real-value"}})
 
@@ -254,7 +261,7 @@ class TestBlankLibraryPath:
         from backend.api.routes import settings as settings_routes
 
         c, db, app = http_client
-        _set_active_user(app, _make_user(db, can_manage_settings=True))
+        _set_active_user(app, _make_user(db, is_owner=True))
         recorder = _RecordingSettings()
         monkeypatch.setattr(settings_routes, "get_settings", lambda: recorder)
 
@@ -290,7 +297,7 @@ class TestPatchPathValidation:
     @pytest.fixture
     def patch_refused(self, stored_settings):
         def _patch(updates):
-            resp = stored_settings.patch(updates)
+            resp = stored_settings.patch(updates, owner=True)
             assert resp.status_code == 422, resp.text
             assert stored_settings.state == stored_settings.before
             assert stored_settings.writes == []
@@ -353,13 +360,23 @@ _OWNER_ONLY_UPDATES = {
 }
 
 
+_PATH_AND_LIBRARY_UPDATES = {
+    "LIBRARY_PATH": "any",
+    "ROMS_PATH": "any",
+    "delete_media_on_removal": True,
+    "delete_original_on_upload": True,
+    "launch_history_retention": "1_week",
+    "suppress_confirmations": True,
+}
+
+
 class TestOwnerOnlyKeys:
-    def test_registry_marks_exactly_these_keys_owner_only(self):
+    def test_registry_marks_every_key_owner_only(self):
         from backend.service.utils.settings import SETTINGS
 
-        assert {key for key, spec in SETTINGS.items() if spec.owner_only} == set(_OWNER_ONLY_UPDATES)
+        assert all(spec.owner_only for spec in SETTINGS.values())
 
-    @pytest.mark.parametrize(("key", "value"), list(_OWNER_ONLY_UPDATES.items()))
+    @pytest.mark.parametrize(("key", "value"), list((_OWNER_ONLY_UPDATES | _PATH_AND_LIBRARY_UPDATES).items()))
     def test_non_owner_gets_403_and_nothing_is_written(self, stored_settings, key, value):
         resp = stored_settings.patch({key: value})
 
@@ -390,15 +407,58 @@ class TestOwnerOnlyKeys:
         assert resp.status_code == 200, resp.text
         assert dict(stored_settings.writes) == updates
 
+    def test_owner_can_write_path_keys_and_library_defaults(self, stored_settings, tmp_path):
+        updates = {"ROMS_PATH": str(tmp_path), "delete_media_on_removal": True, "launch_history_retention": "1_week"}
+
+        resp = stored_settings.patch(updates, owner=True)
+
+        assert resp.status_code == 200, resp.text
+        assert dict(stored_settings.writes) == updates | {"ROMS_PATH": str(tmp_path.resolve())}
+
+    @pytest.mark.parametrize(("owner", "status"), [(False, 403), (True, 200)])
+    def test_library_path_route_is_owner_only(self, stored_settings, tmp_path, owner, status):
+        resp = stored_settings.library_path("media_path", str(tmp_path), owner=owner)
+
+        assert resp.status_code == status, resp.text
+        assert stored_settings.writes == ([("MEDIA_PATH", str(tmp_path.resolve()))] if owner else [])
+
+
+class TestPathSettingsRefuseAppOwnedPaths:
+    @pytest.mark.parametrize("key", ["LIBRARY_PATH", "SOFTWARE_PATH", "ROMS_PATH"])
+    def test_patch_is_422_and_writes_nothing(self, stored_settings, protected_target, key):  # noqa: F811
+        resp = stored_settings.patch({"delete_media_on_removal": True, key: protected_target}, owner=True)
+
+        assert resp.status_code == 422, resp.text
+        assert resp.json() == {"detail": "This path cannot be used."}
+        assert stored_settings.writes == []
+
+    @pytest.mark.parametrize("key", ["library_path", "media_path"])
+    def test_library_path_route_is_422_and_writes_nothing(self, stored_settings, protected_target, key):  # noqa: F811
+        resp = stored_settings.library_path(key, protected_target, owner=True)
+
+        assert resp.status_code == 422, resp.text
+        assert resp.json() == {"detail": "This path cannot be used."}
+        assert stored_settings.writes == []
+
+    @pytest.mark.parametrize("name", ["config", "logs", "database", "backend"])
+    def test_app_folder_is_refused(self, stored_settings, app_root, name):  # noqa: F811
+        (app_root / name).mkdir(exist_ok=True)
+
+        resp = stored_settings.library_path("library_path", str(app_root / name), owner=True)
+
+        assert resp.status_code == 422, resp.text
+        assert stored_settings.writes == []
+
 
 _SHARED_READ_KEYS = {"metadata_provider", "metadata_fetch_enabled"}
 
 
 class TestOwnerOnlyKeyVisibility:
-    def test_registry_shares_exactly_the_keys_the_settings_page_reads(self):
+    def test_registry_shares_every_key_but_the_secrets(self):
         from backend.service.utils.settings import SETTINGS
 
-        assert {key for key, spec in SETTINGS.items() if spec.shared_read} == _SHARED_READ_KEYS
+        secrets = set(_OWNER_ONLY_UPDATES) - _SHARED_READ_KEYS
+        assert {key for key, spec in SETTINGS.items() if not spec.shared_read} == secrets
 
     @pytest.mark.parametrize("is_owner", [False, True])
     @pytest.mark.parametrize("route", ["", "/library-defaults", "/first-run-status"])
@@ -418,8 +478,8 @@ class TestOwnerOnlyKeyVisibility:
 
         assert resp.status_code == 200, resp.text
         body = resp.json()
-        owner_only = {key.lower() for key, spec in settings_state.SETTINGS.items() if spec.owner_only}
-        found = {key.lower() for key in body} & owner_only
+        restricted = {key.lower() for key in _OWNER_ONLY_UPDATES}
+        found = {key.lower() for key in body} & restricted
         expected = set()
         if route == "":
             expected = _SHARED_READ_KEYS | ({"igdb_access_token_expires_at"} if is_owner else set())

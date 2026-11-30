@@ -17,6 +17,8 @@ overrides, as in test_drives_routes.py.
 
 import pytest
 
+from backend.tests.test_normalise_path import app_root, protected_target  # noqa: F401, shared fixtures
+
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -254,6 +256,44 @@ class TestAppCreateFromHiddenPath:
 # ---------------------------------------------------------------------------
 # can_manage_app gating
 # ---------------------------------------------------------------------------
+
+
+class TestAppOwnedPaths:
+    def _owner(self, http_client):
+        c, db, app = http_client
+        _set_active_user(app, _make_user(db, is_owner=True))
+        return c, db
+
+    def _assert_create_refused(self, c, db, path):
+        from backend.models.app import AppItemBundle
+
+        resp = c.post("/api/v1/app-items", json={"title": "Mine", "file_path": path, "platform": "winxp"})
+
+        assert resp.status_code == 422, resp.text
+        assert resp.json() == {"detail": "This path cannot be used."}
+        assert db.query(AppItemBundle).count() == 0
+
+    def test_create_refuses_an_app_owned_path(self, http_client, protected_target):  # noqa: F811
+        self._assert_create_refused(*self._owner(http_client), protected_target)
+
+    def test_create_refuses_a_folder_holding_the_app(self, http_client, app_root):  # noqa: F811
+        self._assert_create_refused(*self._owner(http_client), str(app_root))
+
+    def test_executable_path_edit_refuses_an_app_owned_path(
+        self,
+        http_client,
+        app_library,
+        protected_target,  # noqa: F811
+    ):
+        c, db = self._owner(http_client)
+        item = _make_app_item(db, _make_app_bundle(db))
+
+        resp = c.patch(f"/api/v1/app-item/{item.id}", json={"executable_path": protected_target})
+
+        assert resp.status_code == 422, resp.text
+        assert resp.json() == {"detail": "This path cannot be used."}
+        db.refresh(item)
+        assert item.executable_path is None
 
 
 class TestCanManageAppGate:

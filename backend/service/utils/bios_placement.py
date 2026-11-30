@@ -72,7 +72,7 @@ async def _copy_or_stream(
         await stream_upload_to_disk(upload, dest_path, max_bytes)
     else:
         assert source is not None
-        shutil.copy2(source, dest_path)
+        shutil.copy2(normalise_path(str(source)), dest_path)
     result.copied.append(name)
 
 
@@ -141,7 +141,7 @@ def _place_tree_merge(*, source: Path, dest_dir: Path) -> PlacementResult:
             result.skipped.append(rel_str)
             continue
         dest_path.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(entry, dest_path)
+        shutil.copy2(normalise_path(str(entry)), dest_path)
         result.copied.append(rel_str)
     if not result.copied and not result.skipped:
         raise PlacementError(f"No files found in '{source}'.")
@@ -262,7 +262,7 @@ async def place_bios_asset(
 ) -> PlacementResult:
     source: Path | None = None
     if source_path:
-        source = normalise_path(source_path)
+        source = normalise_path(source_path, tree=True)
         if not source.exists():
             raise PlacementError(f"Path does not exist: {source}")
 

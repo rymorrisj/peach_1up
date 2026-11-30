@@ -8,6 +8,8 @@ extensions filter, show_files, and parent_path nulling at a root.
 
 import pytest
 
+from backend.tests.test_normalise_path import app_root, protected_target  # noqa: F401, shared fixtures
+
 
 class TestFilesystemBrowseListing:
     @pytest.fixture
@@ -58,6 +60,14 @@ class TestFilesystemBrowseListing:
         resp = client.get("/api/v1/filesystem/browse", params={"path": traversal_path})
 
         assert resp.status_code == 400
+
+    def test_app_owned_path_is_422(self, app_client, protected_target):  # noqa: F811
+        client, _ = app_client
+
+        resp = client.get("/api/v1/filesystem/browse", params={"path": protected_target})
+
+        assert resp.status_code == 422, resp.text
+        assert resp.json() == {"detail": "This path cannot be used."}
 
     def test_symlink_entry_excluded_from_both_dirs_and_files(self, app_client):
         client, library_path = app_client

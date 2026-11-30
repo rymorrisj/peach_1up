@@ -23,6 +23,7 @@ from backend.service.utils.platform_defaults import PROVISIONABLE_PLATFORMS, eva
 from backend.service.utils.file_types import resolve_media_file_from_directory
 from backend.service.utils.fat.directory import _to_83_str
 from backend.service.utils.detection.xbox_image import XboxDvdRipDetected
+from backend.service.utils.path_utils import reject_protected_path
 
 if TYPE_CHECKING:
     from backend.models.drive import Drive
@@ -407,6 +408,9 @@ async def launch(spec: LaunchSpec, db: Session) -> LaunchResult:
         LaunchResult with history_id and any warnings.
     """
     from backend.service.utils.backend_router import dispatch
+
+    for path in filter(None, (spec.config_path, spec.working_image_path, spec.base_image_path, spec.media_path)):
+        reject_protected_path(path)
 
     network_blocked = not spec.enable_networking
     # is_environment: an environment launch rather than a library collection.

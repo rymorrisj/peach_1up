@@ -47,7 +47,7 @@ from backend.service.games import items as lib_svc
 from backend.service.uploads import core as cu
 
 from backend.service.uploads import software_games as upload_finalize
-from backend.service.utils.path_utils import is_within_roots, resolve_under, safe_basename
+from backend.service.utils.path_utils import is_link, is_within_roots, normalise_path, resolve_under, safe_basename
 from backend.service.utils.slug_generator import unique_slug
 from backend.service.utils.upload_utils import DEFAULT_MAX_BYTES
 
@@ -138,6 +138,8 @@ def stage_from_source(
     client-supplied strings, sanitizing them would also break disc-pointer
     files like .cue that reference sibling files by exact name).
     """
+    for link in filter(is_link, source.rglob("*")):
+        normalise_path(str(link), tree=True)
     kind = "folder" if source.is_dir() else "file"
     base_title = (title or source.stem.replace("-", " ").title()).strip() or "import"
     slug = unique_slug(base_title, lambda s: (domain_root / s).exists())
