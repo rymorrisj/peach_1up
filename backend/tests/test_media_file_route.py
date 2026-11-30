@@ -7,6 +7,7 @@ that call is a no-op, and get_db is overridden with an in-memory session. The
 lifespan never runs because TestClient is not used as a context manager.
 """
 
+import importlib.util
 import sys
 from urllib.parse import quote
 
@@ -597,3 +598,41 @@ class TestSpaFallback:
         _winapi.CreateJunction(str(tmp_path / "library"), str(dist / "linked"))
 
         _assert_refused(client.get("/linked/cover.png"), b"png-bytes")
+
+
+def _client_for_peach_env(monkeypatch, value):
+    """A client on a second copy of backend/main.py, since the app reads PEACH_ENV when it is built."""
+    from fastapi.testclient import TestClient
+
+    import backend.main as main_module
+
+    if value is None:
+        monkeypatch.delenv("PEACH_ENV", raising=False)
+    else:
+        monkeypatch.setenv("PEACH_ENV", value)
+    spec = importlib.util.spec_from_file_location("main_under_test", main_module.__file__)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return TestClient(_with_client_ip(module.app, "127.0.0.1"), base_url="http://localhost")
+
+
+@pytest.mark.usefixtures("media_client")
+class TestApiDocs:
+    @pytest.mark.parametrize("value", [None, "production"])
+    def test_schema_and_docs_are_404_outside_development(self, monkeypatch, value):
+        client = _client_for_peach_env(monkeypatch, value)
+
+        for path in ("/api/openapi.json", "/api/docs", "/api/docs/", "/api/redoc"):
+            assert client.get(path).status_code == 404, path
+
+    def test_schema_and_docs_are_served_in_development(self, monkeypatch):
+        client = _client_for_peach_env(monkeypatch, "development")
+
+        schema = client.get("/api/openapi.json")
+        assert schema.status_code == 200, schema.text
+        assert "/api/v1/health" in schema.json()["paths"]
+        for path in ("/api/docs", "/api/redoc"):
+            resp = client.get(path)
+            assert resp.status_code == 200, resp.text
+            # The SPA fallback also answers 200, so check this is a docs page.
+            assert "/api/openapi.json" in resp.text, path

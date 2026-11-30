@@ -14,7 +14,7 @@ init_settings()
 # call get_settings() at import time): get_settings() raises RuntimeError
 # if settings are not yet initialised. Hence the imports below are deliberately
 # not at the top of the file. pyproject.toml ignores E402 for this file.
-from backend.core.logger import get_audit_logger, get_logger
+from backend.core.logger import _is_dev, get_audit_logger, get_logger
 
 logger = get_logger(__name__)
 
@@ -53,9 +53,9 @@ app = FastAPI(
     description="Preservation automation, REST API",
     version=APP_VERSION,
     lifespan=lifespan,
-    docs_url="/api/docs",
-    redoc_url="/api/redoc",
-    openapi_url="/api/openapi.json",
+    docs_url="/api/docs" if _is_dev() else None,
+    redoc_url="/api/redoc" if _is_dev() else None,
+    openapi_url="/api/openapi.json" if _is_dev() else None,
     redirect_slashes=False,
 )
 
@@ -166,6 +166,9 @@ app.mount("/docs", app=StaticFiles(directory=str(docs_dist), html=True, check_di
 @app.get("/{full_path:path}", include_in_schema=False)
 async def spa_fallback(full_path: str):
     relative = full_path.rstrip("/")
+    # Disabled API docs URLs answer 404 instead of falling through to index.html.
+    if app.openapi_url is None and relative in ("api/docs", "api/redoc", "api/openapi.json"):
+        return Response(status_code=404)
     # An /api URL without ".." never touches disk here and gets index.html.
     if relative and not (relative.startswith("api/") and ".." not in relative):
         try:

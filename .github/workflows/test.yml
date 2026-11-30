@@ -207,7 +207,7 @@ jobs:
           PID=$!
           ok=0
           for i in $(seq 1 30); do
-            if curl -sf http://127.0.0.1:8000/api/openapi.json -o /dev/null; then
+            if curl -sf http://127.0.0.1:8000/api/v1/health -o /dev/null; then
               ok=1
               break
             fi
@@ -215,10 +215,10 @@ jobs:
           done
           kill $PID 2>/dev/null || true
           if [ "$ok" -ne 1 ]; then
-            echo "::error::Packaged exe never served /api/openapi.json within 30s under frozen invocation"
+            echo "::error::Packaged exe never served /api/v1/health within 30s under frozen invocation"
             exit 1
           fi
-          echo "Backend served /api/openapi.json under frozen invocation"
+          echo "Backend served /api/v1/health under frozen invocation"
 
   docs:
     runs-on: ubuntu-latest
