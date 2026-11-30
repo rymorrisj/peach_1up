@@ -24,6 +24,7 @@ from backend.service.utils.file_types import resolve_media_file_from_directory
 from backend.service.utils.fat.directory import _to_83_str
 from backend.service.utils.detection.xbox_image import XboxDvdRipDetected
 from backend.service.utils.path_utils import is_untrusted_remote_path, reject_protected_path
+from backend.service.utils.vm.provisioner import box86_config_path
 
 if TYPE_CHECKING:
     from backend.models.drive import Drive
@@ -305,9 +306,9 @@ def _build_spec_for_entity(
     environment_slug_val: str | None = None
 
     if environment is not None:
-        if environment.config_path:
-            config_path = Path(environment.config_path)
-            vm_dir = config_path.parent.resolve()
+        if derived := box86_config_path(environment.platform, environment.working_image_path):
+            config_path = Path(derived)
+            vm_dir = config_path.parent
         if environment.working_image_path:
             working_image_path = Path(environment.working_image_path)
         if environment.base_image_path:
@@ -367,9 +368,9 @@ def _build_spec_for_environment(
 
     config_path: Path | None = None
     vm_dir: Path | None = None
-    if environment.config_path:
-        config_path = Path(environment.config_path)
-        vm_dir = config_path.parent.resolve()
+    if derived := box86_config_path(environment.platform, environment.working_image_path):
+        config_path = Path(derived)
+        vm_dir = config_path.parent
 
     return LaunchSpec(
         slug=slug,

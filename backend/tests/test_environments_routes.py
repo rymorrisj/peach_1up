@@ -6,10 +6,12 @@ aggregate endpoints now living in backend/api/routes/health.py.
 Was test_platforms_routes.py, following platforms.py -> environments.py.
 """
 
+import re
 from pathlib import Path
 
 import pytest
 
+from backend.tests.test_game_items import _symlink_or_skip
 from backend.tests.test_normalise_path import (  # noqa: F401, shared fixtures and helpers
     _configured_library_root,
     _no_configured_roots,
@@ -482,6 +484,225 @@ class TestUncImagePaths:
             asyncio.run(coordinator.launch(spec, db=None))
 
         assert (caught.value.status_code, caught.value.detail) == (422, PATH_REJECTED)
+
+
+URL = "/api/v1/environment-items"
+REJECTED = {"detail": "This path cannot be used."}
+
+
+def _body(**overrides):
+    return {"name": "Win98 Box", "platform": "win98", "emulator_slug": "86box", **overrides}
+
+
+def _image(path: Path) -> str:
+    """Write a stand-in disk image and return it as the server stores it."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"x" * 1024)
+    return str(path.resolve())
+
+
+def _beside(image: str) -> str:
+    return str(Path(image).parent / "86box.cfg")
+
+
+class TestEnvironmentSlug:
+    @pytest.mark.parametrize(
+        "slug",
+        [
+            "a/b",
+            "a\\b",
+            "..",
+            "x/../other-slug",
+            "c:win98",
+            "/etc/win98",
+            "C:\\vms\\win98",
+            "",
+            "a" + "-" * 2 + "b",
+            "-a",
+            "Win98",
+            "win98\n",
+            "a" * 65,
+        ],
+    )
+    def test_create_and_update_refuse_a_slug_that_is_not_plain(self, client, slug):
+        from backend.models.environment import EnvironmentItem
+
+        c, db = client
+        environment = _make_environment(db)
+        created = c.post(URL, json=_body(slug=slug))
+        updated = c.patch(f"{URL}/{environment.id}", json={"slug": slug})
+
+        assert (created.status_code, updated.status_code) == (422, 422)
+        assert db.query(EnvironmentItem).count() == 1
+        db.refresh(environment)
+        assert environment.slug == "win98-box"
+
+    def test_update_accepts_a_plain_slug_and_refuses_a_null_one(self, client):
+        c, db = client
+        environment = _make_environment(db)
+        url = f"{URL}/{environment.id}"
+
+        assert c.patch(url, json={"slug": "a" * 64}).status_code == 200
+        assert c.patch(url, json={"slug": None}).status_code == 422
+        assert c.patch(url, json={"name": "Renamed"}).json()["slug"] == "a" * 64
+
+    def test_generated_slugs_are_plain_and_bounded(self, client, tmp_path):
+        from backend.models.environment import SLUG_MAX_LENGTH
+        from backend.service.utils.slug_generator import PLAIN_SLUG_PATTERN
+
+        c, _ = client
+        body = _body(name="Windows 98 - " + "gaming " * 20, working_image_path=_image(tmp_path / "disk.vhd"))
+
+        first, second = (c.post(URL, json=body).json()["slug"] for _ in range(2))
+
+        assert first.startswith("windows-98-gaming-")
+        assert second == f"{first}-2"
+        assert len(second) <= SLUG_MAX_LENGTH
+        for slug in (first, second):
+            assert re.fullmatch(PLAIN_SLUG_PATTERN, slug)
+
+
+class TestDerivedConfigPath:
+    @pytest.mark.parametrize("name", ["emulators/86box/vms/win98-box/disk.vhd", "library/images/win98.vhd"])
+    def test_config_path_sits_beside_the_image(self, client, app_root, name):  # noqa: F811
+        c, _ = client
+        image = _image(app_root / name)
+
+        resp = c.post(URL, json=_body(working_image_path=image))
+
+        assert resp.status_code == 201, resp.text
+        assert resp.json()["config_path"] == _beside(image)
+
+    def test_dos_has_no_config_path(self, client, tmp_path):
+        c, _ = client
+        body = _body(platform="dos", emulator_slug="dosbox-x", working_image_path=_image(tmp_path / "c.img"))
+
+        refused = c.post(URL, json={**body, "config_path": _beside(body["working_image_path"])})
+        created = c.post(URL, json=body)
+
+        assert (refused.status_code, refused.json()) == (422, REJECTED)
+        assert created.status_code == 201, created.text
+        assert created.json()["config_path"] is None
+
+    def test_create_and_update_refuse_a_differing_value_and_accept_an_equal_one(self, client, tmp_path):
+        from backend.models.environment import EnvironmentItem
+
+        c, db = client
+        image = _image(tmp_path / "vm" / "disk.vhd")
+        body = _body(working_image_path=image)
+        custom = str(tmp_path / "vm" / "custom.cfg")
+
+        refused = c.post(URL, json={**body, "config_path": custom})
+        without_image = c.post(URL, json=_body(config_path=custom))
+        assert db.query(EnvironmentItem).count() == 0
+        created = c.post(URL, json={**body, "config_path": _beside(image)})
+        assert created.status_code == 201, created.text
+        url = f"{URL}/{created.json()['id']}"
+        refused_update = c.patch(url, json={"config_path": custom})
+        accepted = c.patch(url, json={"name": "Renamed", "config_path": _beside(image)})
+
+        for resp in (refused, without_image, refused_update):
+            assert (resp.status_code, resp.json()) == (422, REJECTED)
+        assert accepted.status_code == 200, accepted.text
+        assert accepted.json()["config_path"] == _beside(image)
+
+    def test_a_changed_image_path_recomputes_it(self, client, tmp_path):
+        c, _ = client
+        first = _image(tmp_path / "first" / "disk.vhd")
+        second = _image(tmp_path / "second" / "disk.vhd")
+        url = f"{URL}/{c.post(URL, json=_body(working_image_path=first)).json()['id']}"
+
+        stale = c.patch(url, json={"working_image_path": second, "config_path": _beside(first)})
+        moved = c.patch(url, json={"working_image_path": second})
+        cleared = c.patch(url, json={"working_image_path": None})
+
+        assert stale.status_code == 422
+        assert moved.json()["config_path"] == _beside(second)
+        assert cleared.json()["config_path"] is None
+
+    def test_a_rename_leaves_a_stored_custom_value_alone(self, client, tmp_path):
+        c, db = client
+        image = _image(tmp_path / "disk.vhd")
+        custom = str(tmp_path / "custom.cfg")
+        environment = _make_environment(db, working_image_path=image, config_path=custom)
+
+        resp = c.patch(f"{URL}/{environment.id}", json={"name": "Renamed", "config_path": None})
+
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["config_path"] == custom
+
+    def test_a_config_path_that_links_to_an_app_file_is_refused(self, client, app_root, tmp_path):  # noqa: F811
+        from backend.models.environment import EnvironmentItem
+
+        c, db = client
+        image = _image(tmp_path / "vm" / "disk.vhd")
+        _symlink_or_skip(tmp_path / "vm" / "86box.cfg", app_root / ".env")
+
+        resp = c.post(URL, json=_body(working_image_path=image))
+
+        assert (resp.status_code, resp.json()) == (422, REJECTED)
+        assert db.query(EnvironmentItem).count() == 0
+
+    @pytest.mark.parametrize("builder", ["environment", "entity"])
+    def test_launch_uses_the_derived_value_over_a_stored_one(self, tmp_path, builder):
+        from types import SimpleNamespace
+
+        from backend.models.environment import EnvironmentItem
+        from backend.service.launch import coordinator
+
+        image = _image(tmp_path / "vm" / "disk.vhd")
+        stored = str(tmp_path / "elsewhere" / "custom.cfg")
+        environment = EnvironmentItem(**_body(working_image_path=image, config_path=stored))
+        profile = SimpleNamespace(
+            id=1,
+            user_item_id=1,
+            emulator_slug="86box",
+            enable_networking=False,
+            enable_dgvoodoo2=False,
+            use_drive=False,
+            launch_commands=None,
+            container_enabled=None,
+        )
+
+        if builder == "environment":
+            spec = coordinator._build_spec_for_environment(environment, profile)
+        else:
+            entity = SimpleNamespace(
+                platform="win98",
+                launch_commands=None,
+                disc_paths=[],
+                collection_id=1,
+                launch_review_flagged=False,
+                source_type="game",
+            )
+            spec = coordinator._build_spec_for_entity(entity, profile, environment, None, "game.iso")
+
+        assert spec.config_path == Path(_beside(image))
+        assert spec.vm_dir == Path(image).parent
+        assert environment.config_path == stored
+
+
+class TestUpdateImagePaths:
+    def test_only_a_changed_image_path_is_validated(self, client, app_root):  # noqa: F811
+        c, db = client
+        # Stored before the app-owned rule: refused if newly submitted.
+        stored = str((app_root / ".env").resolve())
+        environment = _make_environment(
+            db, working_image_path=stored, base_image_path=stored, config_path=_beside(stored)
+        )
+        url = f"{URL}/{environment.id}"
+        resent = {"working_image_path": stored, "base_image_path": stored, "config_path": _beside(stored)}
+
+        renamed = c.patch(url, json={"name": "Renamed", **resent})
+        app_owned = c.patch(url, json={"working_image_path": str(app_root / "database" / "data" / "peach1up.db")})
+        missing = c.patch(url, json={"base_image_path": str(app_root / "library" / "missing.img")})
+
+        assert renamed.status_code == 200, renamed.text
+        assert renamed.json()["name"] == "Renamed"
+        assert (app_owned.status_code, app_owned.json()) == (422, REJECTED)
+        assert missing.status_code == 400
+        db.refresh(environment)
+        assert (environment.working_image_path, environment.base_image_path) == (stored, stored)
 
 
 # ---------------------------------------------------------------------------

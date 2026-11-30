@@ -1,45 +1,15 @@
 """Unit tests for backend/service/utils/vm/provisioner.py.
 
-Covers _resolve_within's traversal guard, _load_default_disk_size_mb against
-the real platforms.yaml (the pattern test_sandbox.py uses for _load_platform_limits),
-provision_86box_vm's path structure with the image write stubbed out, and
-provision_dosbox_drive's preconditions.
+Covers _load_default_disk_size_mb against the real platforms.yaml (the pattern
+test_sandbox.py uses for _load_platform_limits), provision_86box_vm's path
+structure with the image write stubbed out, its VM folder and no-overwrite
+guards, and provision_dosbox_drive's preconditions.
 """
 
 from pathlib import Path
 import types
 
 import pytest
-
-
-# ---------------------------------------------------------------------------
-# _resolve_within
-# ---------------------------------------------------------------------------
-
-
-class TestResolveWithin:
-    def test_escaping_path_raises_and_names_target_and_base(self, tmp_path):
-        from backend.service.utils.vm.provisioner import _resolve_within
-
-        base = tmp_path / "vms"
-        base.mkdir()
-
-        with pytest.raises(ValueError) as excinfo:
-            _resolve_within(base, "..", "escape")
-
-        message = str(excinfo.value)
-        expected_target = (base.resolve().parent / "escape").resolve()
-        assert str(expected_target) in message
-        assert str(base.resolve()) in message
-
-    def test_path_within_base_resolves(self, tmp_path):
-        from backend.service.utils.vm.provisioner import _resolve_within
-
-        base = tmp_path / "vms"
-        base.mkdir()
-
-        result = _resolve_within(base, "my-slug", "86box.cfg")
-        assert result == (base.resolve() / "my-slug" / "86box.cfg").resolve()
 
 
 # ---------------------------------------------------------------------------
@@ -82,45 +52,60 @@ _FAKE_PROFILE = {
 }
 
 
+@pytest.fixture
+def footer_calls(tmp_path, monkeypatch):
+    """Root the provisioner at tmp_path and stub the image write two ways so
+    nothing large lands on disk: _build_vhd_footer returns fixed bytes, and the
+    disk size is patched to 1 MB so the inline seek/write stays tiny. Returns the
+    sizes the footer was built for."""
+    import backend.service.utils.vm.provisioner as provisioner_mod
+
+    monkeypatch.setattr(provisioner_mod, "get_base_path", lambda: tmp_path)
+    monkeypatch.setattr(provisioner_mod, "get_86box_profile", lambda _: _FAKE_PROFILE)
+    monkeypatch.setattr(provisioner_mod, "_load_default_disk_size_mb", lambda platform: 1)
+
+    calls = []
+
+    def _fake_build_vhd_footer(size_bytes):
+        calls.append(size_bytes)
+        return b"\x00" * 512
+
+    monkeypatch.setattr(provisioner_mod, "_build_vhd_footer", _fake_build_vhd_footer)
+    return calls
+
+
+def _provision(tmp_path, *, slug="my-test-env", base_image_path=None):
+    from backend.service.utils.vm.provisioner import provision_86box_vm
+
+    environment = types.SimpleNamespace(
+        platform="win95",
+        slug=slug,
+        id=42,
+        base_image_path=base_image_path,
+        machine_override=None,
+    )
+    return provision_86box_vm(
+        environment,
+        box86_path="unused",
+        rom_path=str(tmp_path / "roms"),
+        hardware_profile="standard",
+    )
+
+
+def _pre_installed_image(path: Path) -> str:
+    """A file with an MBR signature, which provisioning copies as an installed disk."""
+    path.write_bytes(b"\x00" * 510 + b"\x55\xaa")
+    return str(path)
+
+
 class TestProvision86BoxVmPathStructure:
     """Only the 86Box path has a fixed layout to assert on
     (emulators/86box/vms/<slug>/); provision_dosbox_drive writes to a
     caller-supplied working_image_path.
-
-    The image write is stubbed two ways so nothing large lands on disk:
-    _build_vhd_footer returns fixed bytes, and the disk size is patched to
-    1 MB so the inline seek/write stays tiny.
     """
 
-    def test_image_and_config_land_under_vms_slug_dir_not_cwd(self, tmp_path, monkeypatch):
-        import backend.service.utils.vm.provisioner as provisioner_mod
-
-        monkeypatch.setattr(provisioner_mod, "get_base_path", lambda: tmp_path)
-        monkeypatch.setattr(provisioner_mod, "get_86box_profile", lambda _: _FAKE_PROFILE)
-        monkeypatch.setattr(provisioner_mod, "_load_default_disk_size_mb", lambda platform: 1)
-
-        footer_calls = []
-
-        def _fake_build_vhd_footer(size_bytes):
-            footer_calls.append(size_bytes)
-            return b"\x00" * 512
-
-        monkeypatch.setattr(provisioner_mod, "_build_vhd_footer", _fake_build_vhd_footer)
-
-        environment = types.SimpleNamespace(
-            platform="win95",
-            slug="my-test-env",
-            id=42,
-            base_image_path=None,
-            machine_override=None,
-        )
-
-        iso_path, vhd_path_str, cfg_path_str = provisioner_mod.provision_86box_vm(
-            environment,
-            box86_path="unused",
-            rom_path=str(tmp_path / "roms"),
-            hardware_profile="standard",
-        )
+    def test_image_and_config_land_under_vms_slug_dir_not_cwd(self, tmp_path, footer_calls):
+        iso_path, vhd_path_str, cfg_path_str = _provision(tmp_path)
 
         expected_vm_dir = (tmp_path / "emulators" / "86box" / "vms" / "my-test-env").resolve()
         vhd_path = Path(vhd_path_str)
@@ -153,6 +138,49 @@ class TestProvision86BoxVmPathStructure:
             )
 
         assert not (tmp_path / "emulators").exists()
+
+
+class TestProvision86BoxVmGuards:
+    @pytest.mark.parametrize("slug", ["x/../other-slug", "..", ".", "nested/folder", "/outside"])
+    def test_a_stored_slug_cannot_reach_another_folder(self, tmp_path, footer_calls, slug):
+        vms = tmp_path / "emulators" / "86box" / "vms"
+        other = vms / "other-slug"
+        other.mkdir(parents=True)
+        (other / "disk.vhd").write_bytes(b"installed system")
+
+        with pytest.raises(ValueError):
+            _provision(tmp_path, slug=slug)
+
+        assert (other / "disk.vhd").read_bytes() == b"installed system"
+        assert list(other.iterdir()) == [other / "disk.vhd"]
+        assert list(vms.iterdir()) == [other]
+        assert footer_calls == []
+
+    @pytest.mark.parametrize(
+        "existing,base_name",
+        [("disk.vhd", None), ("disk.vhd", "installed.img"), ("disk.img", "installed.img")],
+    )
+    def test_an_existing_disk_is_never_overwritten(self, tmp_path, footer_calls, existing, base_name):
+        cfg_dir = tmp_path / "emulators" / "86box" / "vms" / "my-test-env"
+        cfg_dir.mkdir(parents=True)
+        (cfg_dir / existing).write_bytes(b"installed system")
+        base = _pre_installed_image(tmp_path / base_name) if base_name else None
+
+        with pytest.raises(FileExistsError, match="will not be overwritten"):
+            _provision(tmp_path, base_image_path=base)
+
+        assert (cfg_dir / existing).read_bytes() == b"installed system"
+        assert list(cfg_dir.iterdir()) == [cfg_dir / existing]
+        assert footer_calls == []
+
+    def test_a_pre_installed_image_is_copied_beside_its_config(self, tmp_path, footer_calls):
+        base = _pre_installed_image(tmp_path / "installed.img")
+
+        _, disk_path, cfg_path = _provision(tmp_path, base_image_path=base)
+
+        assert Path(disk_path).name == "disk.img"
+        assert Path(disk_path).read_bytes() == Path(base).read_bytes()
+        assert Path(cfg_path) == Path(disk_path).parent / "86box.cfg"
 
 
 # ---------------------------------------------------------------------------

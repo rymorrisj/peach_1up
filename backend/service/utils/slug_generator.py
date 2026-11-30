@@ -16,6 +16,8 @@ from collections.abc import Callable
 
 from sqlalchemy.orm import Session
 
+PLAIN_SLUG_PATTERN = r"^[a-z0-9]+(-[a-z0-9]+)*$"  # lowercase letters, digits and single hyphens
+
 
 def slugify(name: str, *, fallback: str = "item") -> str:
     """Return a normalised base slug for *name*.

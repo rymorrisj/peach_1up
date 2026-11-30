@@ -1,9 +1,14 @@
 from datetime import datetime
-from typing import Optional
+from typing import Annotated, Optional
 
+from pydantic import StringConstraints
 from sqlalchemy import JSON, Column, DateTime, ForeignKey, Integer, String, func
 from sqlmodel import Field, SQLModel
 from backend.constants_generated import EmulatorCatalogSlug, PlatformValue, HardwareProfile
+from backend.service.utils.slug_generator import PLAIN_SLUG_PATTERN
+
+SLUG_MAX_LENGTH = 64
+EnvironmentSlug = Annotated[str, StringConstraints(pattern=PLAIN_SLUG_PATTERN, max_length=SLUG_MAX_LENGTH)]
 
 
 class EnvironmentItemBase(SQLModel):
@@ -51,7 +56,7 @@ class EnvironmentItem(EnvironmentItemBase, table=True):
 
 
 class EnvironmentItemCreate(EnvironmentItemBase):
-    slug: Optional[str] = None
+    slug: Optional[EnvironmentSlug] = None
     profile_item_id: Optional[int] = None
 
 
@@ -64,7 +69,7 @@ class EnvironmentItemUpdate(SQLModel):
     working_image_path: Optional[str] = None
     config_path: Optional[str] = None
     notes: Optional[str] = None
-    slug: Optional[str] = None
+    slug: EnvironmentSlug = None  # not Optional: omitted keeps the slug, an explicit null is refused
     download_url: Optional[str] = None
     default_flags: Optional[str] = None
     installed_at: Optional[datetime] = None

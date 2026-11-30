@@ -1,21 +1,24 @@
 from __future__ import annotations
 
 import os
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
-from backend.models.environment import EnvironmentItem, EnvironmentItemCreate, EnvironmentItemUpdate
+from backend.models.environment import SLUG_MAX_LENGTH, EnvironmentItem, EnvironmentItemCreate, EnvironmentItemUpdate
+from backend.service.media.file_access import PATH_REJECTED
 from backend.service.utils.confirmation_tokens import consume as _consume
 from backend.service.utils.path_utils import is_untrusted_remote_path, resolve_under, sanitize_relative_path
 from backend.constants import DOSBOX_PLATFORMS, PC_PLATFORMS
 from backend.service.utils.platform_defaults import PROVISIONABLE_PLATFORMS
-from backend.service.utils.slug_generator import unique_slug
+from backend.service.utils.slug_generator import slugify, unique_slug
+from backend.service.utils.vm.provisioner import box86_config_path
 
 
-def _validate_image_path(path_str: str) -> Path:
+def _validate_image_path(path_str: str, *, must_exist: bool = True) -> Path:
     from backend.service.utils.path_utils import normalise_path
 
     try:
@@ -23,11 +26,23 @@ def _validate_image_path(path_str: str) -> Path:
         resolved = normalise_path(str(normalise_path(path_str)))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+    if not must_exist:
+        return resolved
     if not resolved.exists():
         raise HTTPException(status_code=400, detail="Path does not exist.")
     if not resolved.is_file():
         raise HTTPException(status_code=400, detail="Path is not a file.")
     return resolved
+
+
+def _config_path(platform: str, image: str | None, submitted: str | None, stored: str | None = None) -> str | None:
+    """The server derived config_path. A differing client value is refused on a text comparison alone."""
+    derived = box86_config_path(platform, image)
+    if submitted and (derived is None or Path(submitted) != Path(derived)):
+        raise HTTPException(status_code=422, detail=PATH_REJECTED)
+    if derived and derived != stored:
+        _validate_image_path(derived, must_exist=False)
+    return derived
 
 
 def _probe_image_integrity(path: Path) -> bool:
@@ -111,9 +126,12 @@ def create_environment_item(body: EnvironmentItemCreate, db: Session) -> Environ
         environment_data["installed_at"] = datetime.now(timezone.utc)
 
     environment = EnvironmentItem(**environment_data)
+    environment.config_path = _config_path(environment.platform, environment.working_image_path, body.config_path)
     if not environment.slug:
+        # slugify can repeat hyphens and has no length limit. The spare 8 characters hold a numeric suffix.
+        base = re.sub("-+", "-", slugify(environment.name, fallback="environment"))[: SLUG_MAX_LENGTH - 8]
         environment.slug = unique_slug(
-            environment.name,
+            base.rstrip("-"),
             lambda s: db.query(EnvironmentItem).filter(EnvironmentItem.slug == s).first() is not None,
             fallback="environment",
         )
@@ -248,14 +266,15 @@ def update_environment_item(environment_id: int, body: EnvironmentItemUpdate, db
         raise HTTPException(
             status_code=422, detail=f"Only PC platforms are supported: {', '.join(sorted(PC_PLATFORMS))}."
         )
-    # Validate-and-normalise only when a non-empty path was actually sent; an
-    # explicit null/empty value is a real clear and must pass through as None,
-    # not be handed to _validate_image_path (which requires a real path and
-    # would reject/crash on None).
-    if updates.get("base_image_path"):
-        updates["base_image_path"] = str(_validate_image_path(updates["base_image_path"]))
-    if updates.get("working_image_path"):
-        updates["working_image_path"] = str(_validate_image_path(updates["working_image_path"]))
+    # Only a non-empty path that differs from the stored one is validated, so a
+    # resend never fails. Null or empty is a real clear. Launch refuses a bad path.
+    for key in ("base_image_path", "working_image_path"):
+        if updates.get(key) and updates[key] != getattr(environment, key):
+            updates[key] = str(_validate_image_path(updates[key]))
+    old = (environment.platform, environment.working_image_path)
+    new = (updates.get("platform", old[0]), updates.get("working_image_path", old[1]))
+    if (submitted := updates.pop("config_path", None)) or new != old:
+        updates["config_path"] = _config_path(*new, submitted, environment.config_path)
     for key, value in updates.items():
         setattr(environment, key, value)
     db.commit()

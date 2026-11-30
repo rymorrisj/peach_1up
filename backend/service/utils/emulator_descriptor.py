@@ -23,6 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from backend.constants_generated import InstallType
 from backend.service.utils.emulator_paths import resolve_derived_path
+from backend.service.utils.slug_generator import PLAIN_SLUG_PATTERN
 
 
 class EmulatorDependency(BaseModel):
@@ -100,7 +101,7 @@ class EmulatorDescriptor(BaseModel):
     # directory. Every real slug in config/emulators/*.toml today is
     # lowercase alphanumeric with optional internal hyphens; the pattern
     # matches that convention rather than merely blocking traversal.
-    slug: str = Field(pattern=r"^[a-z0-9]+(-[a-z0-9]+)*$")
+    slug: str = Field(pattern=PLAIN_SLUG_PATTERN)
     name: str
     display_name: str = ""
     description: str = ""

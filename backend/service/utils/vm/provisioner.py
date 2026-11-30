@@ -20,6 +20,7 @@ from backend.constants import BOX86_PLATFORMS, DOSBOX_PLATFORMS
 from backend.service.utils.platforms_config import get_platforms_config
 from backend.service.utils.ini_writer import patch_ini
 from backend.service.utils.emulator_catalog import get_86box_rom_path, get_install_path
+from backend.service.utils.path_utils import resolve_under
 from backend.service.utils.vm.vhd import _build_vhd_footer
 
 logger = get_logger(__name__)
@@ -40,14 +41,11 @@ def _load_default_disk_size_mb(platform: str) -> int:
     return int(size)
 
 
-def _resolve_within(base: Path, *parts: str) -> Path:
-    base_resolved = base.resolve()
-    target = (base_resolved / Path(*parts)).resolve()
-    try:
-        target.relative_to(base_resolved)
-    except ValueError:
-        raise ValueError(f"Computed path {target} escapes permitted base {base_resolved}")
-    return target
+def box86_config_path(platform: str, working_image_path: str | None) -> str | None:
+    """The only valid config_path: beside the image, because 86Box stores the disk as a bare filename."""
+    if platform not in BOX86_PLATFORMS or not working_image_path:
+        return None
+    return str(Path(working_image_path).parent / "86box.cfg")
 
 
 def _vm_name(environment: EnvironmentItem) -> str:
@@ -74,9 +72,10 @@ def provision_86box_vm(
 
     vms_base = (get_base_path() / "emulators" / "86box" / "vms").resolve()
     vm_name = _vm_name(environment)
-    cfg_dir = _resolve_within(vms_base, vm_name)
+    cfg_dir = resolve_under(vms_base, vm_name)
+    if cfg_dir.parent != vms_base or cfg_dir != vms_base / vm_name:  # a stored slug may predate validation
+        raise ValueError(f"Environment slug '{vm_name}' does not name its own folder inside emulators/86box/vms.")
     cfg_dir.mkdir(parents=True, exist_ok=True)
-    cfg_path = cfg_dir / "86box.cfg"
 
     effective_iso_path = None
     if environment.base_image_path:
@@ -96,8 +95,11 @@ def provision_86box_vm(
         base_img = None
         is_pre_installed = False
 
+    vhd_path = cfg_dir / ("disk" + (base_img.suffix.lower() if is_pre_installed else ".vhd"))
+    if (cfg_dir / "disk.vhd").exists() or vhd_path.exists():
+        raise FileExistsError(f"A disk already exists in emulators/86box/vms/{vm_name}, it will not be overwritten.")
+    cfg_path = Path(box86_config_path(platform, str(vhd_path)))
     if is_pre_installed:
-        vhd_path = cfg_dir / ("disk" + base_img.suffix.lower())
         required = base_img.stat().st_size
         usage = shutil.disk_usage(cfg_dir)
         if usage.free < required:
@@ -107,11 +109,11 @@ def provision_86box_vm(
                 f"only {usage.free // (1024 * 1024)} MiB free in {cfg_dir}."
             )
         try:
+            vhd_path.touch(exist_ok=False)  # claims the name, so a concurrent run cannot copy over it
             shutil.copy2(str(base_img), str(vhd_path))
         except OSError as exc:
             raise OSError(f"Failed to copy pre-installed image '{base_img}' to VM directory: {exc}") from exc
     else:
-        vhd_path = cfg_dir / "disk.vhd"
         usage = shutil.disk_usage(cfg_dir)
         if usage.free < size_bytes:
             raise OSError(
@@ -120,7 +122,7 @@ def provision_86box_vm(
                 f"only {usage.free // (1024 * 1024)} MiB free in {cfg_dir}."
             )
         footer = _build_vhd_footer(size_bytes)
-        with vhd_path.open("wb") as f:
+        with vhd_path.open("xb") as f:
             f.seek(size_bytes - 512 - 1)
             f.write(b"\x00")
             f.write(footer)
