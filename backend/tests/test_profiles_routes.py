@@ -8,8 +8,8 @@ Covers:
     - POST "" 409s on a slug collision
     - DELETE /{slug} 403s a bundled profile, regardless of can_manage_game
     - update renames trigger a fresh unique_slug (name change updates slug)
-    - only an owner or admin may change container_enabled or save launch
-      commands that use an admin-only DOS command
+    - only an owner or admin may change container_enabled, or add or change a
+      launch line that uses an admin-only DOS command
 
 In-memory SQLModel SQLite + StaticPool + get_active_user/get_db dependency
 overrides, as in the other *_routes test files.
@@ -88,16 +88,28 @@ _BYPASS_FORMS = [
     "@{1}",
     "{0}.com",
     "{1}.EXE",
+    "Z:\\{1}.COM",
+    "z:{0}",
+    '"{0}"',
+    "{0},c",
+    "{0}/x",
     *(f"echo{separator}{{0}}" for separator in "&|;><()@="),
 ]
 
 # Shared with the game and app bundle route tests.
 PRIVILEGED_DOS_LINES = [
     form.format(command, command.upper())
-    for command in ("config", "start", "mount", "imgmount", "boot")
+    for command in ("config", "start", "mount", "imgmount", "boot", "imgmake")
     for form in _BYPASS_FORMS
 ]
-ORDINARY_DOS_LINES = ["cd \\doom", "doom.exe", "echo mounting", "type config.sys", "restart.bat"]
+ORDINARY_DOS_LINES = ["cd \\doom", "doom.exe", "echo mounting", "type autoexec.bat", "restart.bat"]
+STORED_DOS_LINES = ["mount c games", "cd \\doom"]
+# STORED_DOS_LINES with a risky line added, or with either line edited into a new risky one.
+RISKY_DOS_EDITS = [
+    [*STORED_DOS_LINES, "boot a.img"],
+    ["mount c other", "cd \\doom"],
+    ["mount c games", "boot a.img"],
+]
 
 _NEW_PROFILE = {"name": "New Profile", "slug": "new-profile", "emulator_slug": "dosbox-x", "platform": "dos"}
 
@@ -340,6 +352,29 @@ class TestProfileDosCommandGate:
         assert profile.launch_commands == ["cd \\doom"]
         assert profile.notes is None
         assert db.query(ProfileItem).count() == 1
+
+    def test_editor_keeps_stored_privileged_line(self, http_client):
+        c, db, app = http_client
+        profile = _make_profile(db, launch_commands=STORED_DOS_LINES)
+        _set_active_user(app, _make_user(db, can_manage_game=True))
+        edit = {"launch_commands": [" mount c games ", "doom.exe"], "notes": "x"}
+
+        resp = c.patch(f"/api/v1/profile-items/{profile.slug}", json=edit)
+
+        assert resp.status_code == 200, resp.text
+        assert (resp.json()["launch_commands"], resp.json()["notes"]) == (edit["launch_commands"], "x")
+
+    @pytest.mark.parametrize("lines", RISKY_DOS_EDITS)
+    def test_editor_risky_edit_to_stored_lines_403(self, http_client, lines):
+        c, db, app = http_client
+        profile = _make_profile(db, launch_commands=STORED_DOS_LINES)
+        _set_active_user(app, _make_user(db, can_manage_game=True))
+
+        resp = c.patch(f"/api/v1/profile-items/{profile.slug}", json={"launch_commands": lines})
+
+        assert resp.status_code == 403, resp.text
+        db.refresh(profile)
+        assert profile.launch_commands == STORED_DOS_LINES
 
     def test_editor_saves_ordinary_lines(self, http_client):
         c, db, app = http_client

@@ -154,7 +154,7 @@ def update_profile(
     # Compared with the stored value because the edit form resends it on every save.
     if updates.get("container_enabled", profile.container_enabled) != profile.container_enabled:
         require_owner_or_admin(active_user)
-    require_admin_for_dos_commands(updates.get("launch_commands"), active_user)
+    require_admin_for_dos_commands(updates.get("launch_commands"), active_user, profile.launch_commands)
     for key, value in updates.items():
         setattr(profile, key, value)
     if "name" in updates:

@@ -613,8 +613,8 @@ def update_game_item_bundle(
     active_user: UserItem = require_permission("can_manage_game"),
 ):
     # Same 404 as a missing bundle, so a hidden item is neither patchable nor confirmed to exist.
-    get_filtered_game_item_bundle(collection_id, active_user, db)
-    require_admin_for_dos_commands(body.launch_commands, active_user)
+    collection = get_filtered_game_item_bundle(collection_id, active_user, db)
+    require_admin_for_dos_commands(body.launch_commands, active_user, collection.launch_commands)
     return game_item_bundle_to_read(
         lib_svc.update_library_collection(
             collection_id,

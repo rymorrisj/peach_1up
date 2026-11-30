@@ -19,7 +19,12 @@ overrides, as in test_drives_routes.py.
 import pytest
 
 from backend.tests.test_normalise_path import app_root, protected_target  # noqa: F401, shared fixtures
-from backend.tests.test_profiles_routes import ORDINARY_DOS_LINES, PRIVILEGED_DOS_LINES
+from backend.tests.test_profiles_routes import (
+    ORDINARY_DOS_LINES,
+    PRIVILEGED_DOS_LINES,
+    RISKY_DOS_EDITS,
+    STORED_DOS_LINES,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -439,9 +444,9 @@ class TestBlocklistFiltering:
 
 
 class TestAppPatchDosCommands:
-    def _patch(self, http_client, flags, body):
+    def _patch(self, http_client, flags, body, stored=None):
         c, db, app = http_client
-        bundle = _make_app_bundle(db, platform="dos")
+        bundle = _make_app_bundle(db, platform="dos", launch_commands=stored)
         _set_active_user(app, _make_user(db, **flags))
         resp = c.patch(f"/api/v1/app-item-bundle/{bundle.id}", json=body)
         db.refresh(bundle)
@@ -456,6 +461,21 @@ class TestAppPatchDosCommands:
         assert resp.status_code == 403, resp.text
         assert "owner or admin" in resp.json()["detail"]
         assert (bundle.title, bundle.launch_commands) == ("Notepad++", None)
+
+    def test_editor_keeps_stored_privileged_line(self, http_client):
+        body = {"title": "Changed", "launch_commands": STORED_DOS_LINES}
+        resp, bundle = self._patch(http_client, {"can_manage_app": True}, body, stored=STORED_DOS_LINES)
+
+        assert resp.status_code == 200, resp.text
+        assert (bundle.title, bundle.launch_commands) == ("Changed", STORED_DOS_LINES)
+
+    @pytest.mark.parametrize("lines", RISKY_DOS_EDITS)
+    def test_editor_risky_edit_to_stored_lines_403(self, http_client, lines):
+        body = {"launch_commands": lines}
+        resp, bundle = self._patch(http_client, {"can_manage_app": True}, body, stored=STORED_DOS_LINES)
+
+        assert resp.status_code == 403, resp.text
+        assert bundle.launch_commands == STORED_DOS_LINES
 
     def test_editor_saves_ordinary_lines(self, http_client):
         resp, bundle = self._patch(http_client, {"can_manage_app": True}, {"launch_commands": ORDINARY_DOS_LINES})

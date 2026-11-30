@@ -114,8 +114,8 @@ def update_app_item_bundle(
 ):
     # Same 404 as a missing bundle, so a hidden bundle is neither patchable
     # nor confirmed to exist.
-    get_filtered_app_item(collection_id, active_user, db)
-    require_admin_for_dos_commands(body.launch_commands, active_user)
+    collection = get_filtered_app_item(collection_id, active_user, db)
+    require_admin_for_dos_commands(body.launch_commands, active_user, collection.launch_commands)
     return app_item_bundle_to_read(
         app_svc.update_app_item_bundle(collection_id, body, db),
         db,

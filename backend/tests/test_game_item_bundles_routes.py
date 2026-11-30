@@ -21,7 +21,12 @@ import pytest
 from sqlmodel import select
 
 from backend.tests.test_normalise_path import app_root, protected_target  # noqa: F401, shared fixtures
-from backend.tests.test_profiles_routes import ORDINARY_DOS_LINES, PRIVILEGED_DOS_LINES
+from backend.tests.test_profiles_routes import (
+    ORDINARY_DOS_LINES,
+    PRIVILEGED_DOS_LINES,
+    RISKY_DOS_EDITS,
+    STORED_DOS_LINES,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -981,9 +986,9 @@ class TestBundlePatchPlatformConfirmed:
 
 
 class TestBundlePatchDosCommands:
-    def _patch(self, http_client, flags, body):
+    def _patch(self, http_client, flags, body, stored=None):
         c, db, app = http_client
-        collection = _make_collection(db)
+        collection = _make_collection(db, launch_commands=stored)
         _make_item(db, collection.id)
         _set_active_user(app, _make_user(db, **flags))
         resp = c.patch(f"/api/v1/game-item-bundle/{collection.id}", json=body)
@@ -999,6 +1004,21 @@ class TestBundlePatchDosCommands:
         assert resp.status_code == 403, resp.text
         assert "owner or admin" in resp.json()["detail"]
         assert (collection.title, collection.launch_commands) == ("Doom", None)
+
+    def test_editor_keeps_stored_privileged_line(self, http_client):
+        body = {"title": "Changed", "launch_commands": STORED_DOS_LINES}
+        resp, collection = self._patch(http_client, {"can_manage_game": True}, body, stored=STORED_DOS_LINES)
+
+        assert resp.status_code == 200, resp.text
+        assert (collection.title, collection.launch_commands) == ("Changed", STORED_DOS_LINES)
+
+    @pytest.mark.parametrize("lines", RISKY_DOS_EDITS)
+    def test_editor_risky_edit_to_stored_lines_403(self, http_client, lines):
+        body = {"launch_commands": lines}
+        resp, collection = self._patch(http_client, {"can_manage_game": True}, body, stored=STORED_DOS_LINES)
+
+        assert resp.status_code == 403, resp.text
+        assert collection.launch_commands == STORED_DOS_LINES
 
     def test_editor_saves_ordinary_lines(self, http_client):
         resp, collection = self._patch(http_client, {"can_manage_game": True}, {"launch_commands": ORDINARY_DOS_LINES})

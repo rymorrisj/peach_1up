@@ -15,7 +15,7 @@ from backend.models.media_restriction import MediaRestriction
 from backend.models.user import UserItem
 
 _log = get_logger(__name__)
-_ADMIN_DOS_COMMANDS = frozenset({"config", "start", "mount", "imgmount", "boot"})
+_ADMIN_DOS_COMMANDS = frozenset({"config", "start", "mount", "imgmount", "boot", "imgmake"})
 
 
 def _derive_rating_ordinals() -> dict[str, int]:
@@ -183,10 +183,13 @@ def require_owner_or_admin(active_user: UserItem = Depends(get_active_user)) -> 
     raise HTTPException(status_code=403, detail="Permission denied: requires owner or admin.")
 
 
-def require_admin_for_dos_commands(lines: list[str] | None, active_user: UserItem) -> None:
-    """403 when a non-admin submits a DOS launch line using a command in _ADMIN_DOS_COMMANDS."""
-    words = re.split(r"[\s&|;<>()@=]+", " ".join(lines or []).lower())
-    used = _ADMIN_DOS_COMMANDS & {word.removesuffix(".com").removesuffix(".exe") for word in words}
+def require_admin_for_dos_commands(
+    lines: list[str] | None, active_user: UserItem, stored: list[str] | None = None
+) -> None:
+    """403 when a non-admin adds or changes a DOS launch line naming a command in _ADMIN_DOS_COMMANDS."""
+    unchanged = {line.strip() for line in stored or []}
+    changed = " ".join(line for line in lines or [] if line.strip() not in unchanged)
+    used = _ADMIN_DOS_COMMANDS & set(re.split(r"[^a-z0-9]+", changed.lower()))
     if used and not (active_user.is_owner or active_user.is_admin):
         detail = f"Permission denied: launch commands using {', '.join(sorted(used))} require an owner or admin."
         raise HTTPException(status_code=403, detail=detail)
