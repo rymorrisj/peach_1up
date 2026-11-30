@@ -173,6 +173,30 @@ class TestProvision86BoxVmGuards:
         assert list(cfg_dir.iterdir()) == [cfg_dir / existing]
         assert footer_calls == []
 
+    @pytest.mark.parametrize("base_name", [None, "installed.img"])
+    def test_a_failure_removes_only_what_the_call_created(self, tmp_path, footer_calls, monkeypatch, base_name):
+        import backend.service.utils.vm.provisioner as provisioner_mod
+
+        cfg_dir = tmp_path / "emulators" / "86box" / "vms" / "my-test-env"
+        cfg_dir.mkdir(parents=True)
+        (cfg_dir / "86box.cfg").write_bytes(b"[General]\n")
+        base = _pre_installed_image(tmp_path / base_name) if base_name else None
+        if base:
+            Path(base).chmod(0o444)  # the copy inherits read only and must still be removable
+
+        def _fail(*args, **kwargs):
+            raise OSError("config write failed")
+
+        with monkeypatch.context() as patched:
+            patched.setattr(provisioner_mod, "patch_ini", _fail)
+            with pytest.raises(OSError, match="config write failed"):
+                _provision(tmp_path, base_image_path=base)
+
+        assert list(cfg_dir.iterdir()) == [cfg_dir / "86box.cfg"]
+        assert (cfg_dir / "86box.cfg").read_bytes() == b"[General]\n"
+        if base:
+            assert Path(base).is_file()
+
     def test_a_pre_installed_image_is_copied_beside_its_config(self, tmp_path, footer_calls):
         base = _pre_installed_image(tmp_path / "installed.img")
 

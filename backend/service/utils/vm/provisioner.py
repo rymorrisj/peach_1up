@@ -99,76 +99,84 @@ def provision_86box_vm(
     if (cfg_dir / "disk.vhd").exists() or vhd_path.exists():
         raise FileExistsError(f"A disk already exists in emulators/86box/vms/{vm_name}, it will not be overwritten.")
     cfg_path = Path(box86_config_path(platform, str(vhd_path)))
-    if is_pre_installed:
-        required = base_img.stat().st_size
-        usage = shutil.disk_usage(cfg_dir)
-        if usage.free < required:
-            raise OSError(
-                f"Insufficient disk space to copy pre-installed image: "
-                f"need {required // (1024 * 1024)} MiB, "
-                f"only {usage.free // (1024 * 1024)} MiB free in {cfg_dir}."
-            )
-        try:
-            vhd_path.touch(exist_ok=False)  # claims the name, so a concurrent run cannot copy over it
-            shutil.copy2(str(base_img), str(vhd_path))
-        except OSError as exc:
-            raise OSError(f"Failed to copy pre-installed image '{base_img}' to VM directory: {exc}") from exc
-    else:
-        usage = shutil.disk_usage(cfg_dir)
-        if usage.free < size_bytes:
-            raise OSError(
-                f"Insufficient disk space to create VHD: "
-                f"need {size_bytes // (1024 * 1024)} MiB, "
-                f"only {usage.free // (1024 * 1024)} MiB free in {cfg_dir}."
-            )
-        footer = _build_vhd_footer(size_bytes)
-        with vhd_path.open("xb") as f:
-            f.seek(size_bytes - 512 - 1)
-            f.write(b"\x00")
-            f.write(footer)
-        if base_img is not None and base_img.suffix.lower() in {".iso", ".cue"}:
-            effective_iso_path = base_img
+    vhd_path.touch(exist_ok=False)  # claims the name, so a concurrent run cannot write over it
+    try:
+        if is_pre_installed:
+            required = base_img.stat().st_size
+            usage = shutil.disk_usage(cfg_dir)
+            if usage.free < required:
+                raise OSError(
+                    f"Insufficient disk space to copy pre-installed image: "
+                    f"need {required // (1024 * 1024)} MiB, "
+                    f"only {usage.free // (1024 * 1024)} MiB free in {cfg_dir}."
+                )
+            try:
+                shutil.copy2(str(base_img), str(vhd_path))
+            except OSError as exc:
+                raise OSError(f"Failed to copy pre-installed image '{base_img}' to VM directory: {exc}") from exc
+        else:
+            usage = shutil.disk_usage(cfg_dir)
+            if usage.free < size_bytes:
+                raise OSError(
+                    f"Insufficient disk space to create VHD: "
+                    f"need {size_bytes // (1024 * 1024)} MiB, "
+                    f"only {usage.free // (1024 * 1024)} MiB free in {cfg_dir}."
+                )
+            footer = _build_vhd_footer(size_bytes)
+            with vhd_path.open("r+b") as f:
+                f.seek(size_bytes - 512 - 1)
+                f.write(b"\x00")
+                f.write(footer)
+            if base_img is not None and base_img.suffix.lower() in {".iso", ".cue"}:
+                effective_iso_path = base_img
 
-    edits: dict[str, dict[str, str]] = {
-        "General": {"boot_order": "cdrom_fdd_hdd"},
-        "Machine": {
-            "machine": machine,
-            "cpu_family": profile["cpu_family"],
-            "cpu_speed": str(profile["cpu_speed"]),
-            "cpu_multi": str(profile["cpu_multi"]),
-            "mem_size": str(profile["mem_size"]),
-            "cpu_use_dynarec": str(profile["cpu_use_dynarec"]),
-            "fpu_type": profile["fpu_type"],
-        },
-        "Video": {
-            "gfxcard": profile["gfxcard"],
-            "vid_renderer": profile["vid_renderer"],
-        },
-        "Sound": {"sndcard": profile["sndcard"]},
-        "Keyboard": {"keyboard_type": profile["keyboard_type"]},
-        "Mouse": {"mouse_type": profile["mouse_type"]},
-        "Hard disks": {
-            "hdd_01_fn": vhd_path.name,
-            "hdd_01_ide_channel": "0:0",
-            "hdd_01_parameters": f"63, 16, {cylinders}, 0, ide",
-            "hdd_01_speed": "ramdisk",
-        },
-        "Paths": {"rompath": str(Path(rom_path)).replace("\\", "/")},
-        "Network": {"net_01_link": "0"},
-    }
-
-    if profile.get("slug") == "midi":
-        edits["MIDI"] = {"midi_device": "nuked_sc55"}
-
-    if effective_iso_path is not None:
-        iso_fwd = effective_iso_path.resolve().as_posix()
-        edits["Floppy and CD-ROM drives"] = {
-            "cdrom_02_image_path": iso_fwd,
-            "cdrom_02_parameters": "1, atapi",
-            "cdrom_02_ide_channel": "0:1",
+        edits: dict[str, dict[str, str]] = {
+            "General": {"boot_order": "cdrom_fdd_hdd"},
+            "Machine": {
+                "machine": machine,
+                "cpu_family": profile["cpu_family"],
+                "cpu_speed": str(profile["cpu_speed"]),
+                "cpu_multi": str(profile["cpu_multi"]),
+                "mem_size": str(profile["mem_size"]),
+                "cpu_use_dynarec": str(profile["cpu_use_dynarec"]),
+                "fpu_type": profile["fpu_type"],
+            },
+            "Video": {
+                "gfxcard": profile["gfxcard"],
+                "vid_renderer": profile["vid_renderer"],
+            },
+            "Sound": {"sndcard": profile["sndcard"]},
+            "Keyboard": {"keyboard_type": profile["keyboard_type"]},
+            "Mouse": {"mouse_type": profile["mouse_type"]},
+            "Hard disks": {
+                "hdd_01_fn": vhd_path.name,
+                "hdd_01_ide_channel": "0:0",
+                "hdd_01_parameters": f"63, 16, {cylinders}, 0, ide",
+                "hdd_01_speed": "ramdisk",
+            },
+            "Paths": {"rompath": str(Path(rom_path)).replace("\\", "/")},
+            "Network": {"net_01_link": "0"},
         }
 
-    patch_ini(cfg_path, edits)
+        if profile.get("slug") == "midi":
+            edits["MIDI"] = {"midi_device": "nuked_sc55"}
+
+        if effective_iso_path is not None:
+            iso_fwd = effective_iso_path.resolve().as_posix()
+            edits["Floppy and CD-ROM drives"] = {
+                "cdrom_02_image_path": iso_fwd,
+                "cdrom_02_parameters": "1, atapi",
+                "cdrom_02_ide_channel": "0:1",
+            }
+
+        patch_ini(cfg_path, edits)  # atomic and last, so a failed call never leaves a config behind
+    except BaseException:
+        try:
+            vhd_path.chmod(0o600)  # copy2 carries a read only flag over, which blocks unlink on Windows
+            vhd_path.unlink()
+        except OSError as exc:
+            logger.error("Could not remove disk %s after failed provisioning: %s", vhd_path, exc)
+        raise
 
     return str(effective_iso_path) if effective_iso_path else None, str(vhd_path), str(cfg_path)
 

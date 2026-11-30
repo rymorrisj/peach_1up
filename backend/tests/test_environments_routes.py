@@ -19,6 +19,7 @@ from backend.tests.test_normalise_path import (  # noqa: F401, shared fixtures a
     protected_target,
     unc_no_disk,
 )
+from backend.tests.test_vm_provisioner import footer_calls  # noqa: F401, shared fixture
 
 
 def _owner_user():
@@ -546,6 +547,23 @@ class TestEnvironmentSlug:
         assert c.patch(url, json={"slug": None}).status_code == 422
         assert c.patch(url, json={"name": "Renamed"}).json()["slug"] == "a" * 64
 
+    def test_create_and_update_refuse_a_duplicate_slug(self, client, tmp_path):
+        from backend.models.environment import EnvironmentItem
+
+        c, db = client
+        _make_environment(db)
+        other = _make_environment(db, name="Other", slug="other-box")
+        body = _body(slug="win98-box", working_image_path=_image(tmp_path / "disk.vhd"))
+
+        created = c.post(URL, json=body)
+        updated = c.patch(f"{URL}/{other.id}", json={"slug": "win98-box"})
+
+        for resp in (created, updated):
+            assert (resp.status_code, resp.json()) == (409, {"detail": "Environment slug already exists."})
+        assert db.query(EnvironmentItem).count() == 2
+        db.refresh(other)
+        assert other.slug == "other-box"
+
     def test_generated_slugs_are_plain_and_bounded(self, client, tmp_path):
         from backend.models.environment import SLUG_MAX_LENGTH
         from backend.service.utils.slug_generator import PLAIN_SLUG_PATTERN
@@ -680,6 +698,54 @@ class TestDerivedConfigPath:
         assert spec.config_path == Path(_beside(image))
         assert spec.vm_dir == Path(image).parent
         assert environment.config_path == stored
+
+
+@pytest.fixture
+def box86_vm(tmp_path, monkeypatch, footer_calls):  # noqa: F811
+    """Stub the 86Box install so create provisions under tmp_path. Returns the VM folder used by _body()."""
+    import backend.service.utils.vm.provisioner as provisioner_mod
+
+    binary = Path(_image(tmp_path / "86Box.exe"))
+    monkeypatch.setattr(provisioner_mod, "get_install_path", lambda _: binary)
+    monkeypatch.setattr(provisioner_mod, "get_86box_rom_path", lambda _: tmp_path / "roms")
+    return tmp_path / "emulators" / "86box" / "vms" / "win98-box"
+
+
+class TestCreateProvisioning:
+    def test_an_existing_disk_is_a_409_and_is_left_alone(self, client, box86_vm):
+        from backend.models.environment import EnvironmentItem
+
+        c, db = client
+        disk = Path(_image(box86_vm / "disk.vhd"))
+
+        resp = c.post(URL, json=_body())
+
+        assert resp.status_code == 409, resp.text
+        assert "A disk already exists" in resp.json()["detail"]
+        assert disk.read_bytes() == b"x" * 1024
+        assert [p.name for p in box86_vm.iterdir()] == ["disk.vhd"]
+        assert db.query(EnvironmentItem).count() == 0
+
+    def test_a_retry_after_a_failed_provisioning_succeeds(self, client, box86_vm, monkeypatch):
+        import backend.service.utils.vm.provisioner as provisioner_mod
+        from backend.models.environment import EnvironmentItem
+
+        c, db = client
+
+        def _fail(*args, **kwargs):
+            raise OSError("config write failed")
+
+        with monkeypatch.context() as patched:
+            patched.setattr(provisioner_mod, "patch_ini", _fail)
+            failed = c.post(URL, json=_body())
+        assert failed.status_code == 500, failed.text
+        assert list(box86_vm.iterdir()) == []
+        assert db.query(EnvironmentItem).count() == 0
+
+        retried = c.post(URL, json=_body())
+
+        assert retried.status_code == 201, retried.text
+        assert sorted(p.name for p in box86_vm.iterdir()) == ["86box.cfg", "disk.vhd"]
 
 
 class TestUpdateImagePaths:

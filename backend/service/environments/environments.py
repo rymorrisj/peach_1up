@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from fastapi import HTTPException
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from backend.models.environment import SLUG_MAX_LENGTH, EnvironmentItem, EnvironmentItemCreate, EnvironmentItemUpdate
@@ -101,6 +102,16 @@ def compute_environment_presence(environment: EnvironmentItem) -> bool:
     return _environment_files_present(environment.platform, environment.working_image_path, environment.base_image_path)
 
 
+def _commit_environment(db: Session) -> None:
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        if "environment_items.slug" not in str(exc.orig):
+            raise
+        raise HTTPException(status_code=409, detail="Environment slug already exists.") from exc
+
+
 def create_environment_item(body: EnvironmentItemCreate, db: Session) -> EnvironmentItem:
     from backend.core.logger import get_logger
 
@@ -136,7 +147,7 @@ def create_environment_item(body: EnvironmentItemCreate, db: Session) -> Environ
             fallback="environment",
         )
     db.add(environment)
-    db.commit()
+    _commit_environment(db)
     db.refresh(environment)
 
     if not environment.working_image_path and environment.platform in PROVISIONABLE_PLATFORMS:
@@ -167,7 +178,7 @@ def create_environment_item(body: EnvironmentItemCreate, db: Session) -> Environ
             db.delete(environment)
             db.commit()
             raise HTTPException(
-                status_code=500,
+                status_code=409 if isinstance(exc, FileExistsError) else 500,
                 detail=f"Environment provisioning failed: {exc}",
             ) from exc
 
@@ -277,7 +288,7 @@ def update_environment_item(environment_id: int, body: EnvironmentItemUpdate, db
         updates["config_path"] = _config_path(*new, submitted, environment.config_path)
     for key, value in updates.items():
         setattr(environment, key, value)
-    db.commit()
+    _commit_environment(db)
     db.refresh(environment)
     return environment
 
