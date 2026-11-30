@@ -8,6 +8,8 @@ Covers:
     - POST "" 409s on a slug collision
     - DELETE /{slug} 403s a bundled profile, regardless of can_manage_game
     - update renames trigger a fresh unique_slug (name change updates slug)
+    - only an owner or admin may change container_enabled or save launch
+      commands that use an admin-only DOS command
 
 In-memory SQLModel SQLite + StaticPool + get_active_user/get_db dependency
 overrides, as in the other *_routes test files.
@@ -75,6 +77,33 @@ def _set_active_user(app, user):
     from backend.core.dependencies import get_active_user
 
     app.dependency_overrides[get_active_user] = lambda: user
+
+
+# {0} is an admin-only command as written, {1} the same command upper-cased.
+_BYPASS_FORMS = [
+    "{0} c",
+    "{1} c",
+    "call {0}",
+    "if exist x {0}",
+    "@{1}",
+    "{0}.com",
+    "{1}.EXE",
+    *(f"echo{separator}{{0}}" for separator in "&|;><()@="),
+]
+
+# Shared with the game and app bundle route tests.
+PRIVILEGED_DOS_LINES = [
+    form.format(command, command.upper())
+    for command in ("config", "start", "mount", "imgmount", "boot")
+    for form in _BYPASS_FORMS
+]
+ORDINARY_DOS_LINES = ["cd \\doom", "doom.exe", "echo mounting", "type config.sys", "restart.bat"]
+
+_NEW_PROFILE = {"name": "New Profile", "slug": "new-profile", "emulator_slug": "dosbox-x", "platform": "dos"}
+
+_OWNER_AND_ADMIN = pytest.mark.parametrize(
+    "flags", [{"is_owner": True}, {"is_admin": True, "can_manage_game": True}], ids=["owner", "admin"]
+)
 
 
 # ---------------------------------------------------------------------------
@@ -228,3 +257,109 @@ class TestUpdateRename:
         body = resp.json()
         assert body["name"] == "Brand New Name"
         assert body["slug"] != "old-name"
+
+
+# ---------------------------------------------------------------------------
+# container_enabled: owner or admin only
+# ---------------------------------------------------------------------------
+
+
+class TestContainerOverrideGate:
+    @pytest.mark.parametrize("stored, submitted", [(None, False), (None, True), (True, False), (False, None)])
+    def test_editor_change_403_and_nothing_written(self, http_client, stored, submitted):
+        c, db, app = http_client
+        profile = _make_profile(db, container_enabled=stored)
+        _set_active_user(app, _make_user(db, can_manage_game=True))
+
+        resp = c.patch(f"/api/v1/profile-items/{profile.slug}", json={"container_enabled": submitted, "notes": "x"})
+
+        assert resp.status_code == 403, resp.text
+        db.refresh(profile)
+        assert profile.container_enabled is stored
+        assert profile.notes is None
+
+    @pytest.mark.parametrize("stored", [None, True, False])
+    def test_editor_may_resend_stored_value_with_other_edits(self, http_client, stored):
+        c, db, app = http_client
+        profile = _make_profile(db, container_enabled=stored)
+        _set_active_user(app, _make_user(db, can_manage_game=True))
+
+        resp = c.patch(f"/api/v1/profile-items/{profile.slug}", json={"container_enabled": stored, "notes": "x"})
+
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["container_enabled"] is stored
+        assert resp.json()["notes"] == "x"
+
+    def test_editor_create_with_override_403_and_nothing_written(self, http_client):
+        from backend.models.profile import ProfileItem
+
+        c, db, app = http_client
+        _set_active_user(app, _make_user(db, can_manage_game=True))
+
+        resp = c.post("/api/v1/profile-items", json={**_NEW_PROFILE, "container_enabled": False})
+
+        assert resp.status_code == 403, resp.text
+        assert db.query(ProfileItem).count() == 0
+
+    @_OWNER_AND_ADMIN
+    def test_owner_and_admin_can_set_and_change(self, http_client, flags):
+        c, db, app = http_client
+        _set_active_user(app, _make_user(db, **flags))
+
+        created = c.post("/api/v1/profile-items", json={**_NEW_PROFILE, "container_enabled": False})
+        updated = c.patch("/api/v1/profile-items/new-profile", json={"container_enabled": True})
+
+        assert created.status_code == 201, created.text
+        assert created.json()["container_enabled"] is False
+        assert updated.status_code == 200, updated.text
+        assert updated.json()["container_enabled"] is True
+
+
+# ---------------------------------------------------------------------------
+# launch_commands: admin-only DOS commands
+# ---------------------------------------------------------------------------
+
+
+class TestProfileDosCommandGate:
+    @pytest.mark.parametrize("line", PRIVILEGED_DOS_LINES)
+    def test_editor_create_and_update_403_and_nothing_written(self, http_client, line):
+        from backend.models.profile import ProfileItem
+
+        c, db, app = http_client
+        profile = _make_profile(db, launch_commands=["cd \\doom"])
+        _set_active_user(app, _make_user(db, can_manage_game=True))
+        edit = {"launch_commands": ["cd \\doom", line], "notes": "x"}
+
+        created = c.post("/api/v1/profile-items", json={**_NEW_PROFILE, **edit})
+        updated = c.patch(f"/api/v1/profile-items/{profile.slug}", json=edit)
+
+        assert created.status_code == 403, created.text
+        assert updated.status_code == 403, updated.text
+        assert "owner or admin" in updated.json()["detail"]
+        db.refresh(profile)
+        assert profile.launch_commands == ["cd \\doom"]
+        assert profile.notes is None
+        assert db.query(ProfileItem).count() == 1
+
+    def test_editor_saves_ordinary_lines(self, http_client):
+        c, db, app = http_client
+        _set_active_user(app, _make_user(db, can_manage_game=True))
+
+        created = c.post("/api/v1/profile-items", json={**_NEW_PROFILE, "launch_commands": ORDINARY_DOS_LINES})
+        updated = c.patch("/api/v1/profile-items/new-profile", json={"launch_commands": ORDINARY_DOS_LINES[::-1]})
+
+        assert created.status_code == 201, created.text
+        assert updated.status_code == 200, updated.text
+        assert updated.json()["launch_commands"] == ORDINARY_DOS_LINES[::-1]
+
+    @_OWNER_AND_ADMIN
+    def test_owner_and_admin_save_privileged_lines(self, http_client, flags):
+        c, db, app = http_client
+        _set_active_user(app, _make_user(db, **flags))
+
+        created = c.post("/api/v1/profile-items", json={**_NEW_PROFILE, "launch_commands": PRIVILEGED_DOS_LINES})
+        updated = c.patch("/api/v1/profile-items/new-profile", json={"launch_commands": PRIVILEGED_DOS_LINES[::-1]})
+
+        assert created.status_code == 201, created.text
+        assert updated.status_code == 200, updated.text
+        assert updated.json()["launch_commands"] == PRIVILEGED_DOS_LINES[::-1]

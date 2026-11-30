@@ -15,6 +15,7 @@ from backend.models.media_restriction import MediaRestriction
 from backend.models.user import UserItem
 
 _log = get_logger(__name__)
+_ADMIN_DOS_COMMANDS = frozenset({"config", "start", "mount", "imgmount", "boot"})
 
 
 def _derive_rating_ordinals() -> dict[str, int]:
@@ -180,6 +181,15 @@ def require_owner_or_admin(active_user: UserItem = Depends(get_active_user)) -> 
     if active_user.is_owner or active_user.is_admin:
         return active_user
     raise HTTPException(status_code=403, detail="Permission denied: requires owner or admin.")
+
+
+def require_admin_for_dos_commands(lines: list[str] | None, active_user: UserItem) -> None:
+    """403 when a non-admin submits a DOS launch line using a command in _ADMIN_DOS_COMMANDS."""
+    words = re.split(r"[\s&|;<>()@=]+", " ".join(lines or []).lower())
+    used = _ADMIN_DOS_COMMANDS & {word.removesuffix(".com").removesuffix(".exe") for word in words}
+    if used and not (active_user.is_owner or active_user.is_admin):
+        detail = f"Permission denied: launch commands using {', '.join(sorted(used))} require an owner or admin."
+        raise HTTPException(status_code=403, detail=detail)
 
 
 def require_game_or_environment_editor(active_user: UserItem = Depends(get_active_user)) -> UserItem:

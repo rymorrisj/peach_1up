@@ -7,6 +7,8 @@ from backend.core.dependencies import (
     get_active_user,
     get_filtered_entity_query,
     reject_old_era_query_param,
+    require_admin_for_dos_commands,
+    require_owner_or_admin,
     require_permission,
 )
 from backend.models.launch_history import LaunchHistory
@@ -95,8 +97,11 @@ def list_profiles(
 
 @router.post("", response_model=ProfileItemRead, status_code=201)
 def create_profile(
-    body: ProfileItemCreate, db: Session = Depends(get_db), _: UserItem = require_permission("can_manage_game")
+    body: ProfileItemCreate, db: Session = Depends(get_db), user: UserItem = require_permission("can_manage_game")
 ):
+    if body.container_enabled is not None:
+        require_owner_or_admin(user)
+    require_admin_for_dos_commands(body.launch_commands, user)
     existing = db.query(ProfileItem).filter(ProfileItem.slug == body.slug).first()
     if existing:
         raise HTTPException(status_code=409, detail="Profile slug already exists.")
@@ -146,6 +151,10 @@ def update_profile(
     if not profile:
         raise HTTPException(status_code=404, detail="Profile not found.")
     updates = body.model_dump(exclude_unset=True)
+    # Compared with the stored value because the edit form resends it on every save.
+    if updates.get("container_enabled", profile.container_enabled) != profile.container_enabled:
+        require_owner_or_admin(active_user)
+    require_admin_for_dos_commands(updates.get("launch_commands"), active_user)
     for key, value in updates.items():
         setattr(profile, key, value)
     if "name" in updates:

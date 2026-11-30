@@ -10,6 +10,7 @@ MediaRestriction blocklist is the whole parental-control surface here.
     - owner bypasses both the permission gate and the blocklist filter
     - leaf-level (/app-item/{id}) visibility inherits the parent bundle's
       blocklist filter via _visible_leaf
+    - PATCH /app-item-bundle/{id} admin-only DOS launch commands
 
 In-memory SQLModel SQLite + StaticPool + get_active_user/get_db dependency
 overrides, as in test_drives_routes.py.
@@ -18,6 +19,7 @@ overrides, as in test_drives_routes.py.
 import pytest
 
 from backend.tests.test_normalise_path import app_root, protected_target  # noqa: F401, shared fixtures
+from backend.tests.test_profiles_routes import ORDINARY_DOS_LINES, PRIVILEGED_DOS_LINES
 
 
 # ---------------------------------------------------------------------------
@@ -431,3 +433,41 @@ class TestBlocklistFiltering:
         resp = c.get(f"/api/v1/app-item-bundle/{bundle.id}")
 
         assert resp.status_code == 200, resp.text
+
+
+# PATCH /app-item-bundle/{id}: admin-only DOS commands
+
+
+class TestAppPatchDosCommands:
+    def _patch(self, http_client, flags, body):
+        c, db, app = http_client
+        bundle = _make_app_bundle(db, platform="dos")
+        _set_active_user(app, _make_user(db, **flags))
+        resp = c.patch(f"/api/v1/app-item-bundle/{bundle.id}", json=body)
+        db.refresh(bundle)
+        return resp, bundle
+
+    @pytest.mark.parametrize("line", PRIVILEGED_DOS_LINES)
+    def test_editor_403_and_nothing_written(self, http_client, line):
+        resp, bundle = self._patch(
+            http_client, {"can_manage_app": True}, {"title": "Changed", "launch_commands": ["cd \\doom", line]}
+        )
+
+        assert resp.status_code == 403, resp.text
+        assert "owner or admin" in resp.json()["detail"]
+        assert (bundle.title, bundle.launch_commands) == ("Notepad++", None)
+
+    def test_editor_saves_ordinary_lines(self, http_client):
+        resp, bundle = self._patch(http_client, {"can_manage_app": True}, {"launch_commands": ORDINARY_DOS_LINES})
+
+        assert resp.status_code == 200, resp.text
+        assert bundle.launch_commands == ORDINARY_DOS_LINES
+
+    @pytest.mark.parametrize(
+        "flags", [{"is_owner": True}, {"is_admin": True, "can_manage_app": True}], ids=["owner", "admin"]
+    )
+    def test_owner_and_admin_save_privileged_lines(self, http_client, flags):
+        resp, bundle = self._patch(http_client, flags, {"launch_commands": PRIVILEGED_DOS_LINES})
+
+        assert resp.status_code == 200, resp.text
+        assert bundle.launch_commands == PRIVILEGED_DOS_LINES

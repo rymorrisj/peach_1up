@@ -7,6 +7,7 @@ Covers the permission gates on:
     - PATCH .../items/reorder (can_manage_game)
     - POST .../flag-launch (can_launch_media)
     - PATCH /game-item-bundle/{id} content_rating confirmation and visibility
+    - PATCH /game-item-bundle/{id} admin-only DOS launch commands
 
 Rating-filter coverage for get_filtered_game_item_bundles /
 get_filtered_game_item_bundle lives in test_dependencies_content_rating.py,
@@ -20,6 +21,7 @@ import pytest
 from sqlmodel import select
 
 from backend.tests.test_normalise_path import app_root, protected_target  # noqa: F401, shared fixtures
+from backend.tests.test_profiles_routes import ORDINARY_DOS_LINES, PRIVILEGED_DOS_LINES
 
 
 # ---------------------------------------------------------------------------
@@ -971,3 +973,44 @@ class TestBundlePatchPlatformConfirmed:
         from backend.models.game import GameItemBundleCreate
 
         assert "platform_confirmed" not in GameItemBundleCreate.model_fields
+
+
+# ---------------------------------------------------------------------------
+# PATCH /game-item-bundle/{id}: admin-only DOS commands
+# ---------------------------------------------------------------------------
+
+
+class TestBundlePatchDosCommands:
+    def _patch(self, http_client, flags, body):
+        c, db, app = http_client
+        collection = _make_collection(db)
+        _make_item(db, collection.id)
+        _set_active_user(app, _make_user(db, **flags))
+        resp = c.patch(f"/api/v1/game-item-bundle/{collection.id}", json=body)
+        db.refresh(collection)
+        return resp, collection
+
+    @pytest.mark.parametrize("line", PRIVILEGED_DOS_LINES)
+    def test_editor_403_and_nothing_written(self, http_client, line):
+        resp, collection = self._patch(
+            http_client, {"can_manage_game": True}, {"title": "Changed", "launch_commands": ["cd \\doom", line]}
+        )
+
+        assert resp.status_code == 403, resp.text
+        assert "owner or admin" in resp.json()["detail"]
+        assert (collection.title, collection.launch_commands) == ("Doom", None)
+
+    def test_editor_saves_ordinary_lines(self, http_client):
+        resp, collection = self._patch(http_client, {"can_manage_game": True}, {"launch_commands": ORDINARY_DOS_LINES})
+
+        assert resp.status_code == 200, resp.text
+        assert collection.launch_commands == ORDINARY_DOS_LINES
+
+    @pytest.mark.parametrize(
+        "flags", [{"is_owner": True}, {"is_admin": True, "can_manage_game": True}], ids=["owner", "admin"]
+    )
+    def test_owner_and_admin_save_privileged_lines(self, http_client, flags):
+        resp, collection = self._patch(http_client, flags, {"launch_commands": PRIVILEGED_DOS_LINES})
+
+        assert resp.status_code == 200, resp.text
+        assert collection.launch_commands == PRIVILEGED_DOS_LINES
