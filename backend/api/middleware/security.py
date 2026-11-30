@@ -1,4 +1,7 @@
+import ipaddress
 import os
+import re
+import socket
 import uuid
 
 from fastapi import Request, Response
@@ -7,6 +10,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import RedirectResponse
 
 _LOCALHOST_ORIGINS = {"127.0.0.1", "::1", "localhost"}
+_HOST_HEADER = re.compile(r"(?:\[([0-9a-f:.]+)\]|([a-z0-9_.-]+))(?::[0-9]+)?")
 
 
 def _apply_cors_headers(response: Response, request: Request) -> None:
@@ -26,25 +30,42 @@ def _apply_cors_headers(response: Response, request: Request) -> None:
         response.headers.setdefault("vary", "Origin")
 
 
+def _network_access_allowed() -> bool:
+    try:
+        from backend.core.settings import get_settings
+
+        return get_settings().get("ALLOW_NETWORK_ACCESS", False)
+    except RuntimeError:
+        return False
+
+
+def _is_allowed_host(header: str) -> bool:
+    """Loopback names always. With network access, also IP literals and this machine's hostname."""
+    match = _HOST_HEADER.fullmatch(header.lower())
+    name = (match[1] or match[2]) if match else ""
+    if name in _LOCALHOST_ORIGINS:
+        return True
+    if not _network_access_allowed():
+        return False
+    try:
+        return name == socket.gethostname().lower() or bool(ipaddress.ip_address(name))
+    except ValueError:
+        return False
+
+
 class SecurityMiddleware(BaseHTTPMiddleware):
-    """Enforce localhost binding and inject request correlation IDs."""
+    """Enforce the Host allowlist and localhost binding, and inject request correlation IDs."""
 
     async def dispatch(self, request: Request, call_next) -> Response:
+        if not _is_allowed_host(request.headers.get("host", "")):
+            return Response(status_code=400)
         if request.method == "OPTIONS":
             return await call_next(request)
 
         # Bind address enforcement, reject non-localhost clients unless network access is enabled
-        try:
-            from backend.core.settings import get_settings
-
-            svc = get_settings()
-            allow_network = svc.get("ALLOW_NETWORK_ACCESS", False)
-        except RuntimeError:
-            allow_network = False
-
         client_host = request.client.host if request.client else "unknown"
         is_local = client_host in _LOCALHOST_ORIGINS
-        if not allow_network and not is_local:
+        if not is_local and not _network_access_allowed():
             resp = Response(content="Remote access is disabled.", status_code=403)
             _apply_cors_headers(resp, request)
             return resp

@@ -1,5 +1,6 @@
 """Tests for backend.api.middleware.security: SecurityMiddleware and CSRFMiddleware."""
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -45,6 +46,24 @@ def _make_app():
     return app
 
 
+def _client_from(ip: str):
+    """Client at *ip* sending an allowed Host (the TestClient default is refused)."""
+    app = _with_client_ip(_make_app(), ip)
+    return TestClient(app, base_url="http://localhost", raise_server_exceptions=False)
+
+
+def _set_network_access(monkeypatch, enabled: bool):
+    import backend.core.settings as settings_mod
+
+    class _FakeSettings:
+        def get(self, key, default=None):
+            if key == "ALLOW_NETWORK_ACCESS":
+                return enabled
+            return default
+
+    monkeypatch.setattr(settings_mod, "get_settings", lambda: _FakeSettings())
+
+
 # ---------------------------------------------------------------------------
 # SecurityMiddleware, localhost gate
 # ---------------------------------------------------------------------------
@@ -52,74 +71,93 @@ def _make_app():
 
 class TestSecurityMiddlewareLocalhostGate:
     def test_localhost_127_is_allowed(self):
-        app = _make_app()
-        client = TestClient(_with_client_ip(app, "127.0.0.1"), raise_server_exceptions=False)
-        resp = client.get("/api/v1/ping")
+        resp = _client_from("127.0.0.1").get("/api/v1/ping")
         assert resp.status_code == 200
 
     def test_localhost_ipv6_loopback_is_allowed(self):
-        app = _make_app()
-        client = TestClient(_with_client_ip(app, "::1"), raise_server_exceptions=False)
-        resp = client.get("/api/v1/ping")
+        resp = _client_from("::1").get("/api/v1/ping")
         assert resp.status_code == 200
 
     def test_localhost_hostname_is_allowed(self):
-        app = _make_app()
-        client = TestClient(_with_client_ip(app, "localhost"), raise_server_exceptions=False)
-        resp = client.get("/api/v1/ping")
+        resp = _client_from("localhost").get("/api/v1/ping")
         assert resp.status_code == 200
 
     def test_remote_ip_is_blocked_when_network_access_disabled(self, monkeypatch):
-        import backend.core.settings as settings_mod
+        _set_network_access(monkeypatch, False)
 
-        class _FakeSettings:
-            def get(self, key, default=None):
-                if key == "ALLOW_NETWORK_ACCESS":
-                    return False
-                return default
-
-        monkeypatch.setattr(settings_mod, "get_settings", lambda: _FakeSettings())
-
-        app = _make_app()
-        client = TestClient(_with_client_ip(app, "192.168.1.100"), raise_server_exceptions=False)
-        resp = client.get("/api/v1/ping")
+        resp = _client_from("192.168.1.100").get("/api/v1/ping")
         assert resp.status_code == 403
 
     def test_remote_ip_allowed_when_network_access_enabled(self, monkeypatch):
-        import backend.core.settings as settings_mod
+        _set_network_access(monkeypatch, True)
 
-        class _FakeSettings:
-            def get(self, key, default=None):
-                if key == "ALLOW_NETWORK_ACCESS":
-                    return True
-                return default
-
-        monkeypatch.setattr(settings_mod, "get_settings", lambda: _FakeSettings())
-
-        app = _make_app()
-        client = TestClient(_with_client_ip(app, "10.0.0.5"), raise_server_exceptions=False)
-        resp = client.get("/api/v1/ping")
+        resp = _client_from("10.0.0.5").get("/api/v1/ping")
         assert resp.status_code == 200
 
     def test_options_request_skips_gate(self):
-        app = _make_app()
-        # "testclient" is not a localhost origin; OPTIONS must still pass.
-        client = TestClient(_with_client_ip(app, "10.0.0.5"), raise_server_exceptions=False)
-        resp = client.options("/api/v1/ping")
+        # 10.0.0.5 is not a localhost client; OPTIONS must still pass.
+        resp = _client_from("10.0.0.5").options("/api/v1/ping")
         assert resp.status_code != 403
 
     def test_x_request_id_is_echoed_when_supplied(self):
-        app = _make_app()
-        client = TestClient(_with_client_ip(app, "127.0.0.1"), raise_server_exceptions=False)
-        resp = client.get("/api/v1/ping", headers={"X-Request-ID": "test-id-123"})
+        resp = _client_from("127.0.0.1").get("/api/v1/ping", headers={"X-Request-ID": "test-id-123"})
         assert resp.headers.get("x-request-id") == "test-id-123"
 
     def test_x_request_id_is_generated_when_absent(self):
-        app = _make_app()
-        client = TestClient(_with_client_ip(app, "127.0.0.1"), raise_server_exceptions=False)
-        resp = client.get("/api/v1/ping")
+        resp = _client_from("127.0.0.1").get("/api/v1/ping")
         assert "x-request-id" in resp.headers
         assert resp.headers["x-request-id"]  # non-empty UUID
+
+
+# ---------------------------------------------------------------------------
+# SecurityMiddleware, Host header allowlist
+# ---------------------------------------------------------------------------
+
+_LOOPBACK_HOSTS = ["localhost", "LocalHost:5173", "127.0.0.1", "127.0.0.1:8000", "[::1]", "[::1]:8000"]
+_LAN_HOSTS = ["192.168.1.10", "10.0.0.5:8000", "[fe80::1]:8000", "peachbox", "PeachBox:8000"]
+_NEVER_ALLOWED_HOSTS = [
+    "",
+    "testserver",
+    "evil.example",
+    "evil.example:8000",
+    "localhost.evil.example",
+    "peachbox.evil.example",
+    "evil.example@localhost",
+    "localhost/evil.example",
+    "localhost:port",
+    "[evil.example]",
+    "999.1.1.1",
+]
+
+
+class TestSecurityMiddlewareHostCheck:
+    def _get(self, monkeypatch, host: str, network_access: bool):
+        import socket
+
+        _set_network_access(monkeypatch, network_access)
+        monkeypatch.setattr(socket, "gethostname", lambda: "PeachBox")
+        return _client_from("127.0.0.1").get("/api/v1/ping", headers={"Host": host})
+
+    @pytest.mark.parametrize("network_access", [False, True])
+    @pytest.mark.parametrize("host", _LOOPBACK_HOSTS)
+    def test_loopback_host_is_always_allowed(self, monkeypatch, host, network_access):
+        assert self._get(monkeypatch, host, network_access).status_code == 200
+
+    @pytest.mark.parametrize("host", _LAN_HOSTS)
+    def test_lan_host_is_allowed_with_network_access(self, monkeypatch, host):
+        assert self._get(monkeypatch, host, True).status_code == 200
+
+    @pytest.mark.parametrize("host", _LAN_HOSTS + _NEVER_ALLOWED_HOSTS)
+    def test_other_host_is_refused_without_network_access(self, monkeypatch, host):
+        resp = self._get(monkeypatch, host, False)
+        assert resp.status_code == 400
+        assert resp.content == b""
+
+    @pytest.mark.parametrize("host", _NEVER_ALLOWED_HOSTS)
+    def test_unknown_host_is_refused_with_network_access(self, monkeypatch, host):
+        resp = self._get(monkeypatch, host, True)
+        assert resp.status_code == 400
+        assert resp.content == b""
 
 
 # ---------------------------------------------------------------------------
@@ -131,8 +169,7 @@ class TestCSRFMiddleware:
     """All tests use a localhost client so SecurityMiddleware passes through."""
 
     def _client(self):
-        app = _make_app()
-        return TestClient(_with_client_ip(app, "127.0.0.1"), raise_server_exceptions=False)
+        return _client_from("127.0.0.1")
 
     def _client_with_cookies(self, cookies):
         # A fresh client per call, so the cookies cannot leak into a later request.

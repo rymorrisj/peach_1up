@@ -13,9 +13,9 @@ rom-packs sub-router is covered in test_rom_pack.py. Covers:
     - owner bypasses the gate without the is_admin flag
     - GET "" (catalog list) returns 401 with no session; every logged in user
       gets the list, and only the owner gets install_path
-    - GET /attribution and GET /{slug}/confirm-token carry no permission
-      dependency and are reachable with no active user. Asserted as current
-      behaviour, not endorsed as correct.
+    - GET /{slug}/confirm-token needs the same is_admin gate as DELETE /{slug}
+    - GET /attribution carries no permission dependency and is reachable with
+      no active user
 
 In-memory SQLModel SQLite + StaticPool + get_active_user/get_db dependency
 overrides, as in test_drives_routes.py. These tests never boot the app
@@ -255,6 +255,40 @@ class TestCatalogListAccess:
 
 
 # ---------------------------------------------------------------------------
+# GET /{slug}/confirm-token, gated like the delete it issues a token for
+# ---------------------------------------------------------------------------
+
+
+class TestDeleteConfirmTokenGate:
+    def test_401_with_no_session(self, http_client):
+        c, db, app = http_client
+
+        resp = c.get(f"/api/v1/emulator-items/{REAL_SLUG}/confirm-token")
+
+        assert resp.status_code == 401, resp.text
+        assert "token" not in resp.json()
+
+    def test_403_for_non_admin(self, http_client):
+        c, db, app = http_client
+        _set_active_user(app, _make_user(db))
+
+        resp = c.get(f"/api/v1/emulator-items/{REAL_SLUG}/confirm-token")
+
+        assert resp.status_code == 403, resp.text
+        assert "token" not in resp.json()
+
+    @pytest.mark.parametrize("flags", [{"is_admin": True}, {"is_owner": True}])
+    def test_permitted_user_gets_a_token(self, http_client, flags):
+        c, db, app = http_client
+        _set_active_user(app, _make_user(db, **flags))
+
+        resp = c.get(f"/api/v1/emulator-items/{REAL_SLUG}/confirm-token")
+
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["token"]
+
+
+# ---------------------------------------------------------------------------
 # No permission dependency at all, reachable with no active user configured
 # ---------------------------------------------------------------------------
 
@@ -266,14 +300,6 @@ class TestUngatedRoutes:
         resp = c.get("/api/v1/emulator-items/attribution")
 
         assert resp.status_code == 200, resp.text
-
-    def test_confirm_token_reachable_with_no_active_user(self, http_client):
-        c, db, app = http_client
-
-        resp = c.get(f"/api/v1/emulator-items/{REAL_SLUG}/confirm-token")
-
-        assert resp.status_code == 200, resp.text
-        assert "token" in resp.json()
 
 
 # ---------------------------------------------------------------------------

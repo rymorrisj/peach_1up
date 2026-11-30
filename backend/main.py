@@ -60,11 +60,12 @@ app = FastAPI(
 )
 
 # Middleware is applied in LIFO order (last-added = outermost = first to run).
-# Execution order: RequestLogging → CORS → Security → CSRF → FirstRunGuard → router
+# Execution order: RequestLogging → Security → CORS → CSRF → FirstRunGuard → router
+# Security sits outside CORS so its Host check also covers preflight requests.
 app.add_middleware(FirstRunGuardMiddleware)
 app.add_middleware(CSRFMiddleware)
-app.add_middleware(SecurityMiddleware)
 configure_cors(app)
+app.add_middleware(SecurityMiddleware)
 app.add_middleware(RequestLoggingMiddleware)
 
 for _router in ROUTERS:

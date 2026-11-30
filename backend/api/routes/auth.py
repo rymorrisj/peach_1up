@@ -170,6 +170,8 @@ def setup_owner(body: SetupOwnerRequest, request: Request, response: Response, d
     has_owner = db.query(UserItem).filter(UserItem.is_owner.is_(True)).count() > 0
     if has_owner:
         raise HTTPException(status_code=409, detail="Owner account already exists.")
+    if not _is_host_request(request):
+        raise HTTPException(status_code=403, detail="Owner setup is only available on the host machine.")
 
     if not body.name.strip():
         raise HTTPException(status_code=400, detail="Name is required.")

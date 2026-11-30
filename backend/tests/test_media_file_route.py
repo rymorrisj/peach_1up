@@ -84,7 +84,7 @@ def media_client(tmp_path, monkeypatch):
     with Session(engine) as session:
         app.dependency_overrides[get_db] = lambda: session
         try:
-            yield TestClient(_with_client_ip(app, "127.0.0.1")), session
+            yield TestClient(_with_client_ip(app, "127.0.0.1"), base_url="http://localhost"), session
         finally:
             app.dependency_overrides.pop(get_db, None)
 
@@ -102,6 +102,17 @@ def _logged_in_cookie(db, *, is_owner=True, **fields) -> str:
 
 
 class TestMediaRouteAuth:
+    def test_preflight_with_a_disallowed_host_is_refused(self, media_client):
+        """On the real app the Host check must run before CORS answers a preflight."""
+        client, _ = media_client
+        headers = {"Origin": "http://localhost:5173", "Access-Control-Request-Method": "GET"}
+
+        allowed = client.options("/media/cover.png", headers=headers)
+        refused = client.options("/media/cover.png", headers={**headers, "Host": "evil.example"})
+
+        assert allowed.status_code == 200, allowed.text
+        assert refused.status_code == 400, refused.text
+
     def test_no_session_is_401(self, media_client):
         client, _ = media_client
 

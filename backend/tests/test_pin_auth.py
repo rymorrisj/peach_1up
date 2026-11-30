@@ -60,7 +60,8 @@ def app_client(mem_session, monkeypatch):
     app.include_router(users.router)
     app.dependency_overrides[get_db] = lambda: mem_session
 
-    with TestClient(app) as client:
+    # A loopback peer: setup-owner refuses any other client.
+    with TestClient(app, client=("127.0.0.1", 50000)) as client:
         yield client
 
 
@@ -186,6 +187,21 @@ class TestForceLogout:
 
 
 class TestSetupOwnerSession:
+    def test_setup_owner_from_a_remote_client_returns_403(self, app_client, mem_session):
+        from fastapi.testclient import TestClient
+        from sqlmodel import select
+        from backend.models.user import UserItem
+
+        remote = TestClient(app_client.app, client=("192.168.1.100", 50000))
+        resp = remote.post(
+            "/api/v1/auth/setup-owner",
+            json={"name": "Boss", "pin": "5678", "confirm_pin": "5678"},
+        )
+
+        assert resp.status_code == 403, resp.text
+        assert "peach_token" not in resp.cookies
+        assert mem_session.exec(select(UserItem)).first() is None
+
     def test_setup_owner_session_validates(self, app_client, mem_session):
         from backend.core.identity import parse_session_cookie, validate_session
 

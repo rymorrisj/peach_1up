@@ -442,7 +442,7 @@ def get_emulator_status(slug: str, _: UserItem = require_permission("is_admin"))
 
 
 @router.get("/{slug}/confirm-token")
-def get_confirm_token(slug: str):
+def get_confirm_token(slug: str, _: UserItem = require_permission("is_admin")):
     try:
         get_emulator(slug)
     except ValueError:
