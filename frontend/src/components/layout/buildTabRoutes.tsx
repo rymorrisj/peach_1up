@@ -6,9 +6,9 @@ import type { TabConfig } from './TabbedLayout';
  * Builds the child `<Route>` elements for a section mounted with `TabbedLayout`,
  * from the same `tabs` config passed to the component, so the tab bar and the
  * routing table are declared once, not duplicated. One route per visible tab,
- * plus an index redirect and a catch-all redirect (both to the first visible
- * tab's segment) so a deep link to a hidden or nonexistent tab lands on the
- * section's default tab instead of rendering a blank `<Outlet/>`.
+ * plus an index redirect to the first visible tab's segment. There is no
+ * catch-all: a hidden or nonexistent sub-path matches nothing here, so it goes
+ * to whatever else the app's routes match, normally the top-level Not Found.
  *
  * Usage (in whatever module declares the app's routes):
  *
@@ -28,13 +28,6 @@ export function buildTabRoutes(tabs: TabConfig[]): ReactNode[] {
       <Route
         key="__tabbed-layout-index"
         index
-        element={<Navigate to={defaultSegment} replace />}
-      />,
-    );
-    routes.push(
-      <Route
-        key="__tabbed-layout-catchall"
-        path="*"
         element={<Navigate to={defaultSegment} replace />}
       />,
     );

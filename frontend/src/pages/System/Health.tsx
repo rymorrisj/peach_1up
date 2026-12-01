@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiFetch, ApiError } from '@/api/client';
 import TopBar from '@/components/layout/TopBar';
 import { PLATFORM_COLOR, PLATFORM_SHORT_LABEL } from '@/types/platform';
+import { formatBytes } from '@/lib/utils';
 import type { components } from '@shared/types';
 
 type Environment = components['schemas']['EnvironmentItemRead'];
@@ -37,13 +38,6 @@ interface HealthSummary {
   emulators: { total: number; installed: number };
   bios: { total: number; present: number };
   rom_packs: { total: number; installed: number };
-}
-
-function formatBytes(n: number) {
-  if (n >= 1_073_741_824) return `${(n / 1_073_741_824).toFixed(1)} GB`;
-  if (n >= 1_048_576) return `${(n / 1_048_576).toFixed(0)} MB`;
-  if (n >= 1_024) return `${(n / 1_024).toFixed(0)} KB`;
-  return `${n} B`;
 }
 
 // Live presence check (compute_environment_presence, computed fresh on

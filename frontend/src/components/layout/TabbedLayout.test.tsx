@@ -6,6 +6,7 @@ import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { AppProvider } from '@/context/AppContext';
+import NotFound from '@/pages/NotFound';
 import TabbedLayout from './TabbedLayout';
 import { buildTabRoutes } from './buildTabRoutes';
 import type { TabConfig } from './TabbedLayout';
@@ -58,6 +59,7 @@ function renderTabbed(tabs: TabConfig[], initialPath: string, title = 'X') {
             <Route path="/x" element={<TabbedLayout tabs={tabs} title={title} />}>
               {buildTabRoutes(tabs)}
             </Route>
+            <Route path="*" element={<NotFound />} />
           </Routes>
         </AppProvider>
       </QueryClientProvider>
@@ -75,14 +77,14 @@ function stripComments(source: string): string {
 }
 
 describe('TabbedLayout, domain-agnostic contract', () => {
-  it.skip('contains no hardcoded domain strings in its executable source (comments excluded)', () => {
+  it('contains no hardcoded domain strings in its executable source (comments excluded)', () => {
     const code = stripComments(fs.readFileSync(SOURCE_PATH, 'utf-8')).toLowerCase();
     for (const word of FORBIDDEN_DOMAIN_WORDS) {
       expect(code).not.toContain(word);
     }
   });
 
-  it.skip('renders an arbitrary, non-domain tab set purely from props', () => {
+  it('renders an arbitrary, non-domain tab set purely from props', () => {
     const tabs: TabConfig[] = [
       { label: 'Widget', segment: 'widget', element: <div>widget-view</div> },
       { label: 'Gadget', segment: 'gadget', element: <div>gadget-view</div> },
@@ -93,14 +95,7 @@ describe('TabbedLayout, domain-agnostic contract', () => {
     expect(screen.getByText('widget-view')).toBeInTheDocument();
   });
 
-  // KNOWN ISSUE, hangs the test runner, root cause not found (investigated extensively: ruled out
-  // query-shape/mock mismatches, disabled-query states, EmulatorDetail.tsx timers/handles, AppContext
-  // auth-refresh/jobs-poll timing). Symptom: Vitest UI confirms the test body itself passes with no
-  // errors, but the process never advances past RUNNING, classic leaked-async-handle signature, source
-  // unconfirmed. Skipped to unblock alpha; needs deeper debugging (why-is-node-running dump was
-  // attempted but inconclusive, hang point isn't even consistent between runs). See 2026-07-11 investigation.
-  // TODO: re-enable once root cause is found and fixed.
-  it.skip('derives the active tab from the URL, not from independent internal state', async () => {
+  it('derives the active tab from the URL, not from independent internal state', async () => {
     const tabs: TabConfig[] = [
       { label: 'Widget', segment: 'widget', element: <div>widget-view</div> },
       { label: 'Gadget', segment: 'gadget', element: <div>gadget-view</div> },
@@ -131,31 +126,35 @@ describe('TabbedLayout, domain-agnostic contract', () => {
     expect(queryByText('widget-view')).not.toBeInTheDocument();
   });
 
-  it.skip('does not render a tab whose visible is false, and its route is unreachable', () => {
+  it('does not render a tab whose visible is false, and its route is unreachable', () => {
     const tabs: TabConfig[] = [
       { label: 'Widget', segment: 'widget', element: <div>widget-view</div> },
       { label: 'Hidden', segment: 'hidden', element: <div>hidden-view</div>, visible: false },
     ];
-    renderTabbed(tabs, '/x/hidden');
+    const { unmount } = renderTabbed(tabs, '/x/widget');
     // Not in the tab bar
+    expect(screen.getByRole('link', { name: 'Widget' })).toBeInTheDocument();
     expect(screen.queryByRole('link', { name: 'Hidden' })).not.toBeInTheDocument();
+    unmount();
     // A deep link to the hidden segment does not mount its element, it lands
-    // on the section's default (first visible) tab instead.
+    // on the top-level Not Found instead.
+    renderTabbed(tabs, '/x/hidden');
     expect(screen.queryByText('hidden-view')).not.toBeInTheDocument();
-    expect(screen.getByText('widget-view')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Page not found' })).toBeInTheDocument();
   });
 
-  it.skip('redirects a deep link to a nonexistent sub-route to the section index', () => {
+  it('shows the top-level Not Found for a deep link to a nonexistent sub-route', () => {
     const tabs: TabConfig[] = [
       { label: 'Widget', segment: 'widget', element: <div>widget-view</div> },
       { label: 'Gadget', segment: 'gadget', element: <div>gadget-view</div> },
     ];
     renderTabbed(tabs, '/x/does-not-exist');
-    expect(screen.getByText('widget-view')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Page not found' })).toBeInTheDocument();
+    expect(screen.queryByText('widget-view')).not.toBeInTheDocument();
     expect(screen.queryByText('gadget-view')).not.toBeInTheDocument();
   });
 
-  it.skip('redirects the section index (no sub-route at all) to the first visible tab', () => {
+  it('redirects the section index (no sub-route at all) to the first visible tab', () => {
     const tabs: TabConfig[] = [
       { label: 'Widget', segment: 'widget', element: <div>widget-view</div> },
       { label: 'Gadget', segment: 'gadget', element: <div>gadget-view</div> },
@@ -164,7 +163,7 @@ describe('TabbedLayout, domain-agnostic contract', () => {
     expect(screen.getByText('widget-view')).toBeInTheDocument();
   });
 
-  it.skip('consumes title as a prop rather than owning/deriving it', () => {
+  it('consumes title as a prop rather than owning/deriving it', () => {
     const tabs: TabConfig[] = [
       { label: 'Widget', segment: 'widget', element: <div>widget-view</div> },
     ];

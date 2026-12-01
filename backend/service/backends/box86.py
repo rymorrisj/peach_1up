@@ -30,6 +30,7 @@ from wincage import BrokerFile
 from backend.service.utils.emulator_catalog import get_install_path
 
 if TYPE_CHECKING:
+    from wincage import SandboxProcess, WindowsJobObject
     from backend.service.launch.launch_spec import LaunchSpec
 
 logger = get_logger(__name__)
@@ -240,7 +241,7 @@ def resolve_rom_path(box86_binary: Path) -> Path:
     )
 
 
-def launch(spec: "LaunchSpec") -> tuple:
+def launch(spec: "LaunchSpec") -> tuple[SandboxProcess, WindowsJobObject]:
     """Launch 86Box in accuracy mode under Job Objects.
 
     Validates the environment, patches the 86Box config for
@@ -416,9 +417,9 @@ def launch(spec: "LaunchSpec") -> tuple:
         proc = result[0] if isinstance(result, tuple) else result
         dlls = list(copied_dgvoodoo2_dlls)
 
-        def _cleanup_dgvoodoo2_dlls(p: object, paths: list[Path]) -> None:
+        def _cleanup_dgvoodoo2_dlls(p: SandboxProcess, paths: list[Path]) -> None:
             try:
-                p.wait()  # type: ignore[union-attr]
+                p.wait()
             except Exception:
                 pass
             for path in paths:

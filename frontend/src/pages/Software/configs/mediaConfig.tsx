@@ -13,8 +13,9 @@ import type {
   EntityDomainConfig,
 } from '../types';
 import { SOFTWARE_SORT_OPTIONS, MEDIA_ROUTE_BASE } from '../types';
+import type { components } from '@shared/types';
 
-export interface MediaItemLeaf {
+interface MediaItemLeaf {
   id: number;
   title: string;
   asset_type: string | null;
@@ -27,7 +28,7 @@ export interface MediaItemLeaf {
   cover_art_url: string | null;
 }
 
-export interface MediaItemBundleData extends EntityBundleBase {
+interface MediaItemBundleData extends EntityBundleBase {
   media_kind: string;
   cover_art_path: string | null;
   cover_art_url: string | null;
@@ -191,7 +192,7 @@ function useMediaDetailExtras(
 // no multi-disc/folder/browse-import sub-features since archival media
 // (audio, text, image, video, per dev_docs/v2/03_media_archive.md) is
 // standalone-item-first, not a multi-disc collection concept like Game.
-export const mediaUploadModalConfig: LibraryModalConfig = {
+const mediaUploadModalConfig: LibraryModalConfig = {
   mode: 'upload',
   // Resolved: dev_docs/v2/03_media_archive.md's "archival Media domain" and
   // this Software Media sub-tab turned out to be the same shipped entity
@@ -206,13 +207,7 @@ export const mediaUploadModalConfig: LibraryModalConfig = {
 };
 
 /** GET /api/v1/media-item-bundle/{id}/delete-preview (MediaDeletePreview). */
-export interface MediaDeletePreview {
-  file_count: number;
-  removable_file_count: number;
-  game_cover_count: number;
-  app_cover_count: number;
-  media_cover_count: number;
-}
+type MediaDeletePreview = components['schemas']['MediaDeletePreview'];
 
 function plural(n: number, one: string, many: string): string {
   return `${n} ${n === 1 ? one : many}`;

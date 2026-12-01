@@ -7,14 +7,10 @@ import type { components } from '@shared/types';
 import LaunchHistory from '@/components/launches/LaunchHistory';
 import { useLaunch } from '@/hooks/useLaunch';
 import { useEnvironmentInstalledToggle } from '@/hooks/useEnvironmentInstalledToggle';
+import { EMULATOR_LABELS } from './environmentForm';
 
 type EnvironmentBase = components['schemas']['EnvironmentItemRead'];
 type Environment = EnvironmentBase & { installed_at?: string | null };
-
-const EMULATOR_LABELS: Record<string, string> = {
-  'dosbox-x': 'DOSBox-X',
-  '86box': '86Box',
-};
 
 interface EnvironmentCardProps {
   environment: EnvironmentBase;

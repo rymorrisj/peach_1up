@@ -172,13 +172,17 @@ async function expectFinalPath(path: string) {
 }
 
 describe('Section redirects (dev_docs/v2/08_emulator_profiles_navigation.md)', () => {
-  it.skip('/system redirects to /system/health (default-tab convention)', async () => {
+  it('/system redirects to /system/health (default-tab convention)', async () => {
     mockApiGenerically();
     renderAt('/system');
     await expectFinalPath('/system/health');
+    // The path alone would also pass on a 404, so check the tab really mounted.
+    await waitFor(() => {
+      expect(screen.getByRole('link', { name: 'Health' })).toHaveAttribute('aria-current', 'page');
+    });
   });
 
-  it.skip('/emulators redirects to /emulators/emulators (default-tab convention)', async () => {
+  it('/emulators redirects to /emulators/emulators (default-tab convention)', async () => {
     mockApiGenerically();
     renderAt('/emulators');
     await expectFinalPath('/emulators/emulators');
@@ -188,7 +192,7 @@ describe('Section redirects (dev_docs/v2/08_emulator_profiles_navigation.md)', (
     });
   });
 
-  it.skip('/software redirects to /software/games, confirmed as the actual default tab from Software/index.tsx, not assumed', async () => {
+  it('/software redirects to /software/games, confirmed as the actual default tab from Software/index.tsx, not assumed', async () => {
     mockApiGenerically();
     renderAt('/software');
     await expectFinalPath('/software/games');
@@ -223,15 +227,16 @@ describe('/emulators/:slug exception (Locked decision 13), static tab segments r
     },
   );
 
-  // KNOWN ISSUE, hangs the test runner, root cause not found (investigated extensively: ruled out
-  // query-shape/mock mismatches, disabled-query states, EmulatorDetail.tsx timers/handles, AppContext
-  // auth-refresh/jobs-poll timing). Symptom: Vitest UI confirms the test body itself passes with no
-  // errors, but the process never advances past RUNNING, classic leaked-async-handle signature, source
-  // unconfirmed. Skipped to unblock alpha; needs deeper debugging (why-is-node-running dump was
-  // attempted but inconclusive, hang point isn't even consistent between runs). See 2026-07-11 investigation.
-  // TODO: re-enable once root cause is found and fixed.
-  it.skip('/emulators/:slug still resolves to EmulatorDetail for a real (non-reserved) slug', async () => {
+  it('/emulators/:slug still resolves to EmulatorDetail for a real (non-reserved) slug', async () => {
     mockApiGenerically();
+    // Remove is admin only, so this test signs in an admin.
+    const generic = vi.mocked(apiFetch).getMockImplementation()!;
+    const admin = { id: 'test-user', username: 'test', is_admin: true };
+    vi.mocked(apiFetch).mockImplementation((url, init) => {
+      if (url === '/api/v1/auth/me') return Promise.resolve(admin);
+      if (url === '/api/v1/auth/refresh') return Promise.resolve({ user: admin });
+      return generic(url, init);
+    });
     renderAt('/emulators/dosbox-x');
     await expectFinalPath('/emulators/dosbox-x');
     // EmulatorDetail's heading falls back to the raw slug when the catalog
@@ -240,24 +245,24 @@ describe('/emulators/:slug exception (Locked decision 13), static tab segments r
     await waitFor(() => {
       expect(screen.getByRole('heading', { name: 'dosbox-x' })).toBeInTheDocument();
     });
-    // Defense-in-depth beyond the fallback heading: these two buttons render
-    // unconditionally on EmulatorDetail (EmulatorDetail.tsx:180-198, not
-    // gated on the catalog entry being found), so they stay a reliable
-    // EmulatorDetail-specific signal even if some future unrelated page
-    // adopted the same `?? slug` fallback heading pattern.
+    // Defense-in-depth beyond the fallback heading: neither button is gated on
+    // the catalog entry being found. The back button always renders and Remove
+    // needs an admin user, so they stay a reliable EmulatorDetail-specific
+    // signal even if some future unrelated page adopted the same `?? slug`
+    // fallback heading pattern.
     expect(screen.getByRole('button', { name: '← Emulators' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Remove' })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'Remove' })).toBeInTheDocument();
   });
 });
 
 describe('Profiles has no per-profile route (Locked decision 11, reconciles an earlier inconsistent revision)', () => {
-  it.skip('/emulators/profiles/some-slug is not a registered route, falls through to the section default tab', async () => {
+  it('/emulators/profiles/some-slug is not a registered route, shows the top-level Not Found', async () => {
     mockApiGenerically();
     renderAt('/emulators/profiles/some-slug');
-    // No `/emulators/profiles/:slug` route exists, so this hits the nested
-    // catch-all under `/emulators` (built by buildTabRoutes) and redirects to
-    // the section's default tab, it does NOT 404 and does NOT render Profiles
-    // with a specific profile selected (there is no such concept).
-    await expectFinalPath('/emulators/emulators');
+    // No `/emulators/profiles/:slug` route exists, so this falls through to the
+    // top-level 404. It does NOT redirect and does NOT render Profiles with a
+    // specific profile selected (there is no such concept).
+    expect(await screen.findByRole('heading', { name: 'Page not found' })).toBeInTheDocument();
+    await expectFinalPath('/emulators/profiles/some-slug');
   });
 });

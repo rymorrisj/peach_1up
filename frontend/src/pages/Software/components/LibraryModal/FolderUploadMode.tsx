@@ -61,7 +61,6 @@ export default function FolderUploadMode({
           ref={folderInputRef}
           type="file"
           multiple
-          // @ts-expect-error webkitdirectory is not in React's InputHTMLAttributes
           webkitdirectory=""
           className="sr-only"
           tabIndex={-1}

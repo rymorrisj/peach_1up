@@ -7,6 +7,7 @@ import LaunchCommandList from '@/components/LaunchCommandList';
 import { PC_PLATFORMS, PLATFORM_LABELS, type HardwareProfile } from '@/generated/constants';
 import {
   BOX86_PLATFORMS,
+  EMULATOR_LABELS,
   PLATFORM_TO_EMULATOR,
   type EnvironmentForm,
   type PcPlatform,
@@ -16,11 +17,6 @@ const PC_PLATFORM_OPTIONS: { value: PcPlatform; label: string }[] = PC_PLATFORMS
   value: p as PcPlatform,
   label: PLATFORM_LABELS[p] ?? p,
 }));
-
-const EMULATOR_LABELS: Record<string, string> = {
-  'dosbox-x': 'DOSBox-X',
-  '86box': '86Box',
-};
 
 const HARDWARE_PROFILES: { value: HardwareProfile; label: string; description: string }[] = [
   {

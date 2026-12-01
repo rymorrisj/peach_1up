@@ -95,3 +95,10 @@ export interface LibraryModalProps {
   onComplete: () => void;
   config: LibraryModalConfig;
 }
+
+// React's input props omit the non-standard folder-picker attribute.
+declare module 'react' {
+  interface InputHTMLAttributes<T> extends HTMLAttributes<T> {
+    webkitdirectory?: string;
+  }
+}

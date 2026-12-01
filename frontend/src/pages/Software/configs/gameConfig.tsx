@@ -20,7 +20,6 @@ import { DiscOrderList } from '../components/DiscOrderList';
 import { CollectionCard } from '../components/CollectionCard';
 import { canOfferPlatformConfirm } from '../components/platformReview';
 import type { GameItemBundleData } from '../components/CollectionCard';
-import { getGameCoverArt } from '../components/gameCoverArt';
 import { LinkedItemsSection } from '../components/LinkedItemsSection';
 import { ExternalLinksSection } from '../components/ExternalLinksSection';
 import { GameCoverPicker } from '../components/GameCoverPicker';
@@ -30,6 +29,7 @@ import type { EntityDetailExtras, EntityDetailExtrasContext, EntityDomainConfig 
 import {
   launchGateFromReason,
   resolveDisplayLeaf,
+  resolveLeafCoverArt,
   SOFTWARE_SORT_OPTIONS,
   GAME_ROUTE_BASE,
 } from '../types';
@@ -705,7 +705,7 @@ function useGameDetailExtras(
 // behavior is identical to before this extraction. Declared above
 // gameDomainConfig (which now references both) to avoid a temporal-dead-zone
 // reference at module init.
-export const gameUploadModalConfig: LibraryModalConfig = {
+const gameUploadModalConfig: LibraryModalConfig = {
   mode: 'upload',
   // Migrated off the old games-only /api/v1/game-items/uploads/* path onto
   // the route-per-domain shape: /api/v1/uploads/software-games/*.
@@ -718,7 +718,7 @@ export const gameUploadModalConfig: LibraryModalConfig = {
   importFromPathApiPath: '/api/v1/game-items/import-from-path',
 };
 
-export const gameScanModalConfig: LibraryModalConfig = {
+const gameScanModalConfig: LibraryModalConfig = {
   mode: 'scan',
   uploadDomain: 'software_games',
   modalTitle: 'Scan Library',
@@ -727,7 +727,7 @@ export const gameScanModalConfig: LibraryModalConfig = {
 };
 
 // Game's cover art lives on the leaf item (display/launch disk id
-// indirection), see getGameCoverArt in CollectionCard.tsx, reused as-is.
+// indirection), not on the bundle itself.
 export const gameDomainConfig: EntityDomainConfig<GameItemBundleData> = {
   domain: 'game',
   routeBase: GAME_ROUTE_BASE,
@@ -736,7 +736,8 @@ export const gameDomainConfig: EntityDomainConfig<GameItemBundleData> = {
   tagEntityType: 'game_item_bundle',
   entityLabel: 'game',
   entityLabelPlural: 'games',
-  coverArt: getGameCoverArt,
+  coverArt: (bundle) =>
+    resolveLeafCoverArt(bundle.items, bundle.display_disk_id, bundle.launch_disk_id),
   launchTargetType: 'game_item_bundle',
   identifierParam: 'slug',
   backLabel: 'Back to Software',

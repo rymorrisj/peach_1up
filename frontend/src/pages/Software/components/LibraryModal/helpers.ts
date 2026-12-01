@@ -13,7 +13,7 @@ export function newEntryId() {
 // (falls back to the file's own stem if no relative path is available, e.g.
 // a plain file input).
 export function folderNameFor(file: File): string {
-  const relPath = (file as unknown as { webkitRelativePath?: string }).webkitRelativePath;
+  const relPath = file.webkitRelativePath;
   if (!relPath) return file.name.replace(/\.[^/.]+$/, '');
   const parts = relPath.split('/');
   return parts.length >= 2 ? parts[parts.length - 2] : parts[0];

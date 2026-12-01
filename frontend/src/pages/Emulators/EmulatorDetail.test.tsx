@@ -6,7 +6,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { AppProvider } from '@/context/AppContext';
 import { ToastProvider } from '@/ui/ToastProvider';
 import EmulatorDetail from '@/pages/Emulators/EmulatorDetail';
-import { apiFetch, ApiError } from '@/api/client';
+import { apiFetch } from '@/api/client';
 import type { components } from '@shared/types';
 
 type CatalogEntry = components['schemas']['CatalogEntryResponse'];
@@ -72,7 +72,7 @@ describe('EmulatorDetail, sandbox controls', () => {
       if (url === '/api/v1/auth/refresh') return Promise.resolve({ user });
       if (url === '/api/v1/emulator-items') return Promise.resolve([KNOWN_ENTRY]);
       if (url === '/api/v1/emulator-items/dosbox-x/sandbox')
-        return Promise.reject(new ApiError(403, 'Only the owner can change this.'));
+        return Promise.reject(new TypeError('Failed to fetch'));
       if (typeof url === 'string' && url.startsWith('/api/v1/profile-items'))
         return Promise.resolve({ items: [] });
       return Promise.resolve([]);
@@ -91,7 +91,7 @@ describe('EmulatorDetail, sandbox controls', () => {
 
     await userEvent.setup().click(toggle);
 
-    expect((await screen.findAllByText('Only the owner can change this.')).length).toBeGreaterThan(
+    expect((await screen.findAllByText('Sandbox setting was not saved.')).length).toBeGreaterThan(
       0,
     );
   });

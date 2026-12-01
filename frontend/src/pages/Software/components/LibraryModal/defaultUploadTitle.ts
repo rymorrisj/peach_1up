@@ -33,7 +33,7 @@ function isMediaFile(name: string): boolean {
 }
 
 function selectedFolderName(file: File): string {
-  const relPath = (file as unknown as { webkitRelativePath?: string }).webkitRelativePath;
+  const relPath = file.webkitRelativePath;
   return relPath ? relPath.split('/')[0] : '';
 }
 

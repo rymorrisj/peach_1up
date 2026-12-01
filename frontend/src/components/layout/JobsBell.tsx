@@ -19,12 +19,6 @@ const JOB_KIND_LABELS: Record<BackgroundJob['kind'], string> = {
 function JobRow({ job, onDismiss }: { job: BackgroundJob; onDismiss: (id: string) => void }) {
   const pct = Math.round((job.progress ?? 0) * 100);
   const kindLabel = JOB_KIND_LABELS[job.kind];
-  const color =
-    job.status === 'error'
-      ? 'rgb(var(--error))'
-      : job.status === 'done'
-        ? 'rgb(var(--success))'
-        : 'rgb(var(--peach-500))';
   return (
     <li className="rounded-md border px-3 py-2" style={{ borderColor: 'rgb(var(--border))' }}>
       <div className="flex items-center justify-between gap-2">
@@ -58,7 +52,7 @@ function JobRow({ job, onDismiss }: { job: BackgroundJob; onDismiss: (id: string
         >
           <div
             className="h-full rounded-full transition-all duration-200"
-            style={{ width: `${pct}%`, background: color }}
+            style={{ width: `${pct}%`, background: 'rgb(var(--peach-500))' }}
           />
         </div>
       )}
@@ -94,8 +88,8 @@ export default function JobsBell() {
   const unseenCount = unseenJobs.length;
   const hasUnseenError = unseenJobs.some((j) => j.status === 'error');
   const hasUnseenDone = unseenJobs.some((j) => j.status === 'done');
-  // Same severity coloring JobRow already uses below (error > done > in
-  // progress), reused here instead of introducing a separate badge palette.
+  // Severity order is error > done > in progress, using the semantic status
+  // colors instead of introducing a separate badge palette.
   const badgeColor = hasUnseenError
     ? 'rgb(var(--error))'
     : hasUnseenDone
@@ -150,21 +144,15 @@ export default function JobsBell() {
         onClose={() => setOpen(false)}
         footer={<Button onClick={() => setOpen(false)}>Close</Button>}
       >
-        {jobs.length === 0 ? (
-          <p className="text-sm" style={{ color: 'rgb(var(--fg-3))' }}>
-            No background activity.
-          </p>
-        ) : (
-          <ul className="space-y-2">
-            {jobs.map((job) => (
-              <JobRow
-                key={job.id}
-                job={job}
-                onDismiss={(id) => dispatch({ type: 'DISMISS_JOB', payload: id })}
-              />
-            ))}
-          </ul>
-        )}
+        <ul className="space-y-2">
+          {jobs.map((job) => (
+            <JobRow
+              key={job.id}
+              job={job}
+              onDismiss={(id) => dispatch({ type: 'DISMISS_JOB', payload: id })}
+            />
+          ))}
+        </ul>
       </Modal>
     </>
   );

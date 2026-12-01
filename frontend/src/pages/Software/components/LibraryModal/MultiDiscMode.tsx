@@ -112,7 +112,6 @@ export default function MultiDiscMode({
             ref={discFolderInputRef}
             type="file"
             multiple
-            // @ts-expect-error webkitdirectory is not in React's InputHTMLAttributes
             webkitdirectory=""
             className="sr-only"
             tabIndex={-1}

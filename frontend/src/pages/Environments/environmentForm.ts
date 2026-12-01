@@ -13,6 +13,11 @@ export const PLATFORM_TO_EMULATOR: Record<string, string> = Object.fromEntries(
   PC_PLATFORMS.map((p) => [p, PLATFORM_BACKENDS[p]]),
 );
 
+export const EMULATOR_LABELS: Record<string, string> = {
+  'dosbox-x': 'DOSBox-X',
+  '86box': '86Box',
+};
+
 // PC platforms whose Environments run on 86Box (installation media, VHD).
 export const BOX86_PLATFORMS: ReadonlySet<string> = new Set(
   PC_PLATFORMS.filter((p) => PLATFORM_BACKENDS[p] === '86box'),

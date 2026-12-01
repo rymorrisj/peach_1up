@@ -16,21 +16,11 @@ import { TagsSection } from './TagsSection';
 import { EditForm } from './EditForm';
 import { AdvancedSection } from './AdvancedSection';
 import { parseNaiveUtc } from '@/lib/date';
+import { formatBytes } from '@/lib/utils';
 import type { components } from '@shared/types';
 
 type User = components['schemas']['UserItemRead'];
 type LaunchHistory = components['schemas']['LaunchHistoryRead'];
-
-// Local to this file since it has one caller (the Media Size stat below), not
-// worth promoting to a shared lib for a single 4-line consumer. Mirrors
-// System/Health.tsx's own formatBytes, kept independent rather than shared
-// since the two have no other coupling.
-function formatBytes(n: number): string {
-  if (n >= 1_073_741_824) return `${(n / 1_073_741_824).toFixed(1)} GB`;
-  if (n >= 1_048_576) return `${(n / 1_048_576).toFixed(0)} MB`;
-  if (n >= 1_024) return `${(n / 1_024).toFixed(0)} KB`;
-  return `${n} B`;
-}
 
 interface RestrictionsProps {
   users: User[];

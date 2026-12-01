@@ -158,7 +158,8 @@ export default function EmulatorDetail() {
         body: JSON.stringify({ [field]: value }),
       });
     } catch (err) {
-      showToast(err instanceof ApiError ? err.detail : 'Sandbox setting was not saved.', 'error');
+      // apiFetch already reports HTTP errors (ApiError), so don't toast them twice.
+      if (!(err instanceof ApiError)) showToast('Sandbox setting was not saved.', 'error');
     } finally {
       // Refetched on failure too, so the toggle shows the stored value.
       await queryClient.invalidateQueries({ queryKey: ['emulators-catalog'] });

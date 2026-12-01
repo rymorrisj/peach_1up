@@ -22,7 +22,7 @@ const DOMAIN_PATH: Record<UploadDomain, string> = {
   software_apps: 'software-apps',
 };
 
-export interface ChunkedUploadResult {
+interface ChunkedUploadResult {
   /** Always 202, every upload finalizes as a background job now. */
   status: number;
   body: {
@@ -37,7 +37,7 @@ export interface ChunkedUploadResult {
   };
 }
 
-export interface ChunkedUploadHandle {
+interface ChunkedUploadHandle {
   promise: Promise<ChunkedUploadResult>;
   abort: () => void;
 }
@@ -63,7 +63,7 @@ interface InitResponse {
 // plain flat DOS/console folder upload already reassembles correctly whether
 // or not it happens to carry relative_path.
 function webkitRelativePathOf(file: File): string | undefined {
-  return (file as unknown as { webkitRelativePath?: string }).webkitRelativePath || undefined;
+  return file.webkitRelativePath || undefined;
 }
 
 // Drops the selected root folder's own name (parts[0]): the server's dest_dir
@@ -93,8 +93,8 @@ async function asError(res: Response): Promise<Error> {
  * been transferred) and always resolves with status 202 plus that same
  * `job_id`; onJobId, if given, fires as soon as /init returns, so the caller
  * can start tracking the job (e.g. in the nav bell) from the very start of
- * the transfer rather than waiting for /complete. On abort or any error the
- * server-side staging dir is cleaned up via DELETE.
+ * the transfer rather than waiting for /complete. On abort or any error before
+ * /complete is accepted, the server-side staging dir is cleaned up via DELETE.
  *
  * Not every domain accepts every kind, software_media accepts "file" only,
  * software_apps accepts "file"/"folder" (no "set"), software_games accepts
@@ -186,6 +186,9 @@ export function chunkedUpload(
       signal: controller.signal,
     });
     if (!completeRes.ok) throw await asError(completeRes);
+    // Accepted: the background finalize now reads the staging dir, so no later
+    // failure may trigger the DELETE cleanup below.
+    uploadId = null;
     const body = (await completeRes.json().catch(() => ({}))) as ChunkedUploadResult['body'];
     // A 202 with no job_id means the response body failed to parse (or the
     // server sent an unexpected shape), silently returning body={} here would
