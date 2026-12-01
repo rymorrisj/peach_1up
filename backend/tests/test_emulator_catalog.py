@@ -230,6 +230,35 @@ class TestResolveContainerEnabled:
 
 
 # ---------------------------------------------------------------------------
+# sandbox_{slug}_* rows are read strictly: only a real boolean overrides
+# ---------------------------------------------------------------------------
+
+
+class TestSandboxSettingsAreStrict:
+    @pytest.mark.parametrize("descriptor", [True, False])
+    @pytest.mark.parametrize("stored", ["false", "true", 0, 1, "", [], {}])
+    def test_non_boolean_row_reads_as_the_descriptor_value(self, monkeypatch, stored, descriptor):
+        from backend.service.utils import emulator_catalog as catalog
+
+        entry = dict.fromkeys(("container_enabled", "skip_cpu_limit", "skip_memory_limit"), descriptor)
+        monkeypatch.setattr(catalog, "get_emulator", lambda slug: entry)
+        monkeypatch.setattr(catalog._settings, "get", lambda key, default=None: stored)
+
+        for read in (catalog.get_container_enabled, catalog.get_skip_cpu_limit, catalog.get_skip_memory_limit):
+            assert read("duckstation") is descriptor
+
+    def test_a_real_false_row_still_takes_effect(self, monkeypatch):
+        from backend.service.utils import emulator_catalog as catalog
+
+        entry = dict.fromkeys(("container_enabled", "skip_cpu_limit", "skip_memory_limit"), True)
+        monkeypatch.setattr(catalog, "get_emulator", lambda slug: entry)
+        monkeypatch.setattr(catalog._settings, "get", lambda key, default=None: False)
+
+        for read in (catalog.get_container_enabled, catalog.get_skip_cpu_limit, catalog.get_skip_memory_limit):
+            assert read("duckstation") is False
+
+
+# ---------------------------------------------------------------------------
 # Project64: AppContainer off, durable in the descriptor
 #
 # These read the real config/emulators/project64.toml (no get_emulator stub),
@@ -330,6 +359,19 @@ class TestBuildMediaBrokerConfig:
             "flycast", "flycast.exe", tmp_path / "game.chd", user_item_id=1, container_enabled=False
         )
         assert result is None
+
+    def test_profile_true_builds_a_config_when_the_setting_is_false(self, tmp_path, monkeypatch):
+        from backend.service.utils import emulator_catalog
+
+        rows = {"sandbox_duckstation_container_enabled": False}
+        monkeypatch.setattr(emulator_catalog._settings, "get", lambda key, default=None: rows.get(key, default))
+        media_path = tmp_path / "game.cue"
+
+        enabled = emulator_catalog.resolve_container_enabled("duckstation", True)
+        result = emulator_catalog.build_media_broker_config("duckstation", "duckstation.exe", media_path, 1, enabled)
+
+        assert result.moniker == "Peach1UP.duckstation.1"
+        assert result.broker_files[-1].path == str(media_path)
 
     def test_builds_grant_and_inherit_broker_files_when_enabled(self, tmp_path, monkeypatch):
         from backend.service.utils import emulator_catalog

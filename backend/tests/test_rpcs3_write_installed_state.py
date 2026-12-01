@@ -11,6 +11,8 @@ _write_installed_state resolves it through a deferred import at call time, so
 patching the module attribute before each call is enough.
 """
 
+from unittest.mock import MagicMock
+
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
@@ -191,3 +193,28 @@ class TestFailureHandlingReraiseSplit:
             _write_installed_state(spec, True, reraise=True)
 
         assert len(logged) == 1
+
+
+# ---------------------------------------------------------------------------
+# The .pkg installer hands the launcher the resolved sandbox flag. With no
+# config built, the launcher refuses True and runs False under the Job Object.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("override", [True, False])
+def test_pkg_install_passes_the_resolved_flag_to_the_launcher(monkeypatch, tmp_path, override):
+    import backend.service.backends.rpcs3 as rpcs3_mod
+
+    launcher = MagicMock(side_effect=RuntimeError("stop before the install thread starts"))
+    monkeypatch.setattr(rpcs3_mod, "launch_under_job_object", launcher)
+    monkeypatch.setattr(rpcs3_mod, "set_ini_key", lambda *args: None)
+    spec = _make_spec(container_enabled=override)
+    game_dir = tmp_path / "NPUB30724"
+
+    with pytest.raises(RuntimeError):
+        rpcs3_mod._start_pkg_install(
+            spec, tmp_path / "rpcs3.exe", tmp_path, tmp_path / "game.pkg", game_dir, game_dir / "EBOOT.BIN"
+        )
+
+    assert launcher.call_args.kwargs["container_enabled"] is override
+    assert launcher.call_args.kwargs["sandbox_config"] is None

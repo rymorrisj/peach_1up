@@ -303,12 +303,24 @@ class TestUngatedRoutes:
 
 
 # ---------------------------------------------------------------------------
-# PATCH /{slug}/sandbox, permanently excluded container (Project64)
+# PATCH /{slug}/sandbox refuses to turn on a container that launches ignore
+# (86Box descriptor floor, Project64 exclusion), and the list shows what a
+# launch resolves rather than the raw settings row.
 # ---------------------------------------------------------------------------
 
 
-class TestSandboxPatchPermanentlyExcluded:
-    def test_enabling_container_for_project64_returns_400(self, http_client, monkeypatch):
+class TestSandboxPatchIgnoredContainer:
+    @pytest.mark.parametrize(
+        "slug,enabled,status",
+        [
+            ("86box", True, 422),
+            ("project64", True, 422),
+            ("86box", False, 200),
+            ("project64", False, 200),
+            ("duckstation", True, 200),
+        ],
+    )
+    def test_only_a_setting_that_is_not_ignored_is_written(self, http_client, monkeypatch, slug, enabled, status):
         from backend.api.routes import emulators
 
         written: list = []
@@ -316,18 +328,32 @@ class TestSandboxPatchPermanentlyExcluded:
         c, db, app = http_client
         _set_active_user(app, _make_user(db, is_owner=True))
 
-        resp = c.patch("/api/v1/emulator-items/project64/sandbox", json={"container_enabled": True})
+        resp = c.patch(f"/api/v1/emulator-items/{slug}/sandbox", json={"container_enabled": enabled})
 
-        assert resp.status_code == 400, resp.text
-        assert written == []  # rejected before anything was persisted
+        assert resp.status_code == status, resp.text
+        assert written == ([(f"sandbox_{slug}_container_enabled", enabled)] if status == 200 else [])
 
-    def test_disabling_container_for_project64_is_allowed(self, http_client):
+
+class TestCatalogListEffectiveSandbox:
+    def test_list_shows_what_a_launch_resolves(self, http_client, monkeypatch):
+        from backend.api.routes import emulators
+
+        rows = {
+            "sandbox_86box_container_enabled": True,  # descriptor floor, ignored
+            "sandbox_86box_skip_cpu_limit": True,  # descriptor floor, ignored
+            "sandbox_project64_container_enabled": True,  # excluded, ignored
+            "sandbox_duckstation_container_enabled": False,  # takes effect
+        }
+        monkeypatch.setattr(emulators._settings, "get", lambda key, default=None: rows.get(key, default))
         c, db, app = http_client
         _set_active_user(app, _make_user(db, is_owner=True))
 
-        resp = c.patch("/api/v1/emulator-items/project64/sandbox", json={"container_enabled": False})
+        entries = {e["slug"]: e for e in c.get("/api/v1/emulator-items").json()}
 
-        assert resp.status_code == 200, resp.text
+        expected = {"86box": False, "project64": False, "duckstation": False, "pcsx2": True}
+        assert {slug: entries[slug]["container_enabled"] for slug in expected} == expected
+        assert entries["86box"]["skip_cpu_limit"] is False
+        assert entries["project64"]["skip_memory_limit"] is True
 
 
 class TestSandboxPatchOwnerOnly:

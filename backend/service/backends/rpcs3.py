@@ -292,7 +292,7 @@ def _start_pkg_install(
         job_name_prefix=job_name_prefix,
         slug="rpcs3",
         cwd=str(install_dir),
-        container_enabled=False,
+        container_enabled=resolve_container_enabled("rpcs3", spec.container_enabled),
         sandbox_config=None,
     )
     proc = result[0]

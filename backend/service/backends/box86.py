@@ -21,12 +21,10 @@ from backend.service.utils.emulator_catalog import (
     get_emulator,
     get_86box_profile,
     resolve_container_enabled,
-    get_container_config as get_emulator_container_config,
     validate_bios_from_descriptor,
 )
 from backend.service.utils.ini_writer import patch_ini, write_ini
 from backend.service.utils.host_os.windows.process.launcher import launch_under_job_object
-from wincage import BrokerFile
 from backend.service.utils.emulator_catalog import get_install_path
 
 if TYPE_CHECKING:
@@ -385,14 +383,8 @@ def launch(spec: "LaunchSpec") -> tuple[SandboxProcess, WindowsJobObject]:
 
     job_name_prefix = f"Peach1UP_86box_{spec.platform}_{spec.environment_slug}"
 
+    # No sandbox config is built for 86Box, so the launcher refuses a sandboxed launch.
     container_enabled = resolve_container_enabled("86box", spec.container_enabled)
-
-    if container_enabled:
-        sandbox_config = get_emulator_container_config("86box", box86_path, user_item_id=spec.user_item_id)
-        if spec.base_image_path is not None:
-            sandbox_config.broker_files.append(BrokerFile(path=str(spec.base_image_path), access="r", mode="grant"))
-    else:
-        sandbox_config = None
 
     try:
         result = launch_under_job_object(
@@ -403,7 +395,7 @@ def launch(spec: "LaunchSpec") -> tuple[SandboxProcess, WindowsJobObject]:
             slug="86box",
             cwd=str(vm_dir),
             container_enabled=container_enabled,
-            sandbox_config=sandbox_config,
+            sandbox_config=None,
         )
     except Exception:
         for p in copied_dgvoodoo2_dlls:

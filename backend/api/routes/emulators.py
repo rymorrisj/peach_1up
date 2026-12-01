@@ -16,8 +16,11 @@ from backend.models.user import UserItem
 from backend.service.utils.emulator_catalog import (
     get_emulator,
     get_install_path,
+    get_skip_cpu_limit,
+    get_skip_memory_limit,
     is_container_permanently_excluded,
     load_catalog,
+    resolve_container_enabled,
 )
 from backend.service.utils.emulator_installer import (
     clone_rom_pack,
@@ -173,10 +176,9 @@ def list_emulators(active_user: UserItem = Depends(get_active_user)):
         # Unset fields are left off the response, so set every other field for every user.
         if active_user.is_owner:
             item["install_path"] = str(binary) if binary else None
-        for _sf in ("container_enabled", "skip_cpu_limit", "skip_memory_limit"):
-            _toml_val = bool(entry.get(_sf, False))
-            _override = _settings.get(f"sandbox_{slug}_{_sf}", None)
-            item[_sf] = bool(_override) if _override is not None else _toml_val
+        item["container_enabled"] = resolve_container_enabled(slug, None)
+        item["skip_cpu_limit"] = get_skip_cpu_limit(slug)
+        item["skip_memory_limit"] = get_skip_memory_limit(slug)
         item["container_hardcap_disabled"] = bool(entry.get("container_hardcap_disabled", False))
         item["container_hardcap_note"] = entry.get("container_hardcap_note")
         item["rom_pack_slug"] = next(
@@ -454,14 +456,15 @@ def get_confirm_token(slug: str, _: UserItem = require_permission("is_admin")):
 @router.patch("/{slug}/sandbox")
 def patch_sandbox(slug: str, body: SandboxPatchRequest, _: UserItem = require_permission("is_owner")):
     try:
-        get_emulator(slug)
+        entry = get_emulator(slug)
     except ValueError:
         raise HTTPException(status_code=404, detail=f"Emulator '{slug}' not found.")
 
-    if body.container_enabled is True and is_container_permanently_excluded(slug):
+    ignored = is_container_permanently_excluded(slug) or not entry.get("container_enabled", False)
+    if body.container_enabled is True and ignored:
         raise HTTPException(
-            status_code=400,
-            detail="AppContainer is permanently disabled for this emulator. See known limitations for details.",
+            status_code=422,
+            detail=f"AppContainer cannot be turned on for '{slug}': its launches would ignore this setting.",
         )
 
     updates = body.model_dump(exclude_none=True)

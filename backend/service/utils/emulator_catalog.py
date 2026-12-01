@@ -265,6 +265,12 @@ def get_emulator_sizing_platform(slug: str) -> str:
     return str(sizing_platform)
 
 
+def _sandbox_setting(slug: str, field: str, default: bool) -> bool:
+    """Read sandbox_{slug}_{field}. Anything but a real boolean reads as *default*, the descriptor value."""
+    value = _settings.get(f"sandbox_{slug}_{field}", None)
+    return value if isinstance(value, bool) else default
+
+
 def _resolve_skip_flag(slug: str, field: str) -> bool:
     """Resolve a per-emulator Job Object skip flag, with the descriptor as the floor.
 
@@ -286,11 +292,8 @@ def _resolve_skip_flag(slug: str, field: str) -> bool:
     except ValueError:
         return False
 
-    override = _settings.get(f"sandbox_{slug}_{field}", None)
-    if override is None:
-        return toml_val
-
-    if bool(override) and not toml_val:
+    override = _sandbox_setting(slug, field, toml_val)
+    if override and not toml_val:
         _logger.warning(
             "Settings requested %s=True for '%s', but the descriptor enforces this "
             "limit (%s = false in config/emulators/%s.toml). Ignoring the override; "
@@ -302,7 +305,7 @@ def _resolve_skip_flag(slug: str, field: str) -> bool:
         )
         return False
 
-    return bool(override)
+    return override
 
 
 def get_skip_memory_limit(slug: str) -> bool:
@@ -320,25 +323,16 @@ def get_container_enabled(slug: str) -> bool:
         return False
     if toml_val is False:
         return False
-    override = _settings.get(f"sandbox_{slug}_container_enabled", None)
-    if override is not None:
-        return bool(override)
-    return bool(toml_val)
+    return _sandbox_setting(slug, "container_enabled", bool(toml_val))
 
 
-def get_container_config(slug: str, exe_path: str, user_item_id: int | None = None) -> "SandboxConfig | None":
-    """Return a SandboxConfig for *slug*, or None if container_enabled is false.
-
-    Calls app_container.get_container_config() internally.  Returns None
-    immediately (without importing app_container) when container_enabled is
-    false so the common case has zero overhead.
+def get_container_config(slug: str, exe_path: str, user_item_id: int | None = None) -> "SandboxConfig":
+    """Build the SandboxConfig for *slug*. The caller has already resolved the launch as sandboxed.
 
     Raises:
         SandboxError: stage=CONFIG_VALIDATION if any DACL path_key cannot be
             resolved.  Propagated directly from app_container.
     """
-    if not get_container_enabled(slug):
-        return None
     from backend.service.utils.host_os.windows.app_container import (
         get_container_config as _build_config,
     )

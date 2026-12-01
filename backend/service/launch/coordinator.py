@@ -21,6 +21,7 @@ from backend.service.launch.history import write_session_ends
 from backend.service.launch.launch_spec import LaunchSpec
 from backend.service.launch.monitor import register_short_lived_check
 from backend.service.utils.platform_defaults import PROVISIONABLE_PLATFORMS, evaluate_launch_readiness
+from backend.service.utils.emulator_catalog import resolve_container_enabled
 from backend.service.utils.file_types import resolve_media_file_from_directory
 from backend.service.utils.fat.directory import _to_83_str
 from backend.service.utils.detection.xbox_image import XboxDvdRipDetected
@@ -52,6 +53,12 @@ class LaunchResult:
 # flags the item for the *next* launch's response, not this one.
 _INLINE_CRASH_CHECK_TIMEOUT = 0.75
 _INLINE_CRASH_CHECK_INTERVAL = 0.1
+
+# Backends with no complete AppContainer config yet: a launch resolved as sandboxed is refused.
+_NO_SANDBOX_CONFIG: dict[str, str] = {
+    "86box": "The 86Box sandbox grants are incomplete",
+    "rpcs3": "The RPCS3 sandbox config is not available yet",
+}
 
 
 async def _poll_for_immediate_exit(proc, timeout: float = _INLINE_CRASH_CHECK_TIMEOUT) -> int | None:
@@ -431,6 +438,10 @@ async def launch(spec: LaunchSpec, db: Session) -> LaunchResult:
         raise HTTPException(status_code=422, detail=f"Environment working image not found: {spec.working_image_path}")
     if spec.platform in BOX86_PLATFORMS and spec.config_path and not spec.config_path.is_file():
         detail = f"86Box config not found. Put 86box.cfg at {spec.config_path}, beside the working image."
+        raise HTTPException(status_code=422, detail=detail)
+
+    if (reason := _NO_SANDBOX_CONFIG.get(spec.slug)) and resolve_container_enabled(spec.slug, spec.container_enabled):
+        detail = f"{reason}, so this launch was refused. Turn AppContainer off for the profile or emulator to launch."
         raise HTTPException(status_code=422, detail=detail)
 
     # Reserve both guard keys before any spawn work starts. The check and the

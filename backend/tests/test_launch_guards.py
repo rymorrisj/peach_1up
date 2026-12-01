@@ -565,3 +565,86 @@ class TestMissingEnvironmentFiles:
 
         dispatch.assert_called_once()
         provision.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# 9. 86Box and RPCS3 have no complete sandbox config: a launch resolved as
+#    sandboxed is a 422 before anything is dispatched, resolved off launches.
+# ---------------------------------------------------------------------------
+
+
+def _launch_unconfigured(db, monkeypatch, tmp_path, dispatch, *, slug, platform, media, override, rows):
+    from backend.service.launch.coordinator import launch
+    from backend.service.launch.launch_spec import LaunchSpec
+    from backend.service.utils import settings as sandbox_settings
+
+    monkeypatch.setattr(sandbox_settings, "get", lambda key, default=None: rows.get(key, default))
+    _patch_backend_router(monkeypatch, dispatch)
+    spec = LaunchSpec(
+        slug=slug, platform=platform, emulator_slug=slug, media_path=tmp_path / media, container_enabled=override
+    )
+    return _run(launch(spec, db))
+
+
+class TestNoSandboxConfig:
+    @pytest.mark.parametrize(
+        "slug,platform,media,override,expected",
+        [
+            ("86box", "win98", "game.iso", True, "86Box sandbox grants are incomplete"),
+            ("rpcs3", "ps3", "game.iso", None, "RPCS3 sandbox config is not available yet"),
+            ("rpcs3", "ps3", "game.pkg", None, "RPCS3 sandbox config is not available yet"),
+            ("rpcs3", "ps3", "game.pkg", True, "RPCS3 sandbox config is not available yet"),
+        ],
+    )
+    def test_resolved_on_is_422_and_dispatches_nothing(
+        self, mem_session, monkeypatch, tmp_path, slug, platform, media, override, expected
+    ):
+        from backend.models.launch_history import LaunchHistory
+
+        dispatch = MagicMock()
+
+        with pytest.raises(HTTPException) as caught:
+            _launch_unconfigured(
+                mem_session,
+                monkeypatch,
+                tmp_path,
+                dispatch,
+                slug=slug,
+                platform=platform,
+                media=media,
+                override=override,
+                rows={},
+            )
+
+        assert caught.value.status_code == 422
+        assert expected in caught.value.detail
+        dispatch.assert_not_called()
+        assert mem_session.query(LaunchHistory).count() == 0
+
+    @pytest.mark.parametrize(
+        "slug,platform,media,override,rows",
+        [
+            ("86box", "win98", "game.iso", None, {}),
+            ("86box", "win98", "game.iso", False, {}),
+            ("rpcs3", "ps3", "game.pkg", False, {}),
+            ("rpcs3", "ps3", "game.iso", None, {"sandbox_rpcs3_container_enabled": False}),
+        ],
+    )
+    def test_resolved_off_still_dispatches(
+        self, mem_session, monkeypatch, tmp_path, slug, platform, media, override, rows
+    ):
+        dispatch = MagicMock(return_value=(_make_proc(), _make_job()))
+
+        _launch_unconfigured(
+            mem_session,
+            monkeypatch,
+            tmp_path,
+            dispatch,
+            slug=slug,
+            platform=platform,
+            media=media,
+            override=override,
+            rows=rows,
+        )
+
+        dispatch.assert_called_once()
