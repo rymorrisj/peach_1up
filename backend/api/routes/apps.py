@@ -9,6 +9,7 @@ from backend.core.dependencies import (
     get_filtered_entity,
     reject_old_era_query_param,
     require_admin_for_dos_commands,
+    require_admin_for_unsandboxed_profile,
     require_permission,
 )
 from backend.models.app import (
@@ -87,6 +88,7 @@ def create_app_item_bundle(
     active_user: UserItem = require_permission("can_manage_app"),
 ):
     reject_hidden_path(body.file_path, active_user, db)
+    require_admin_for_unsandboxed_profile(body.profile_item_id, None, active_user, db)
     collection = app_svc.create_app_item_bundle(body, db)
     return app_item_bundle_to_read(collection, db, viewer=active_user)
 
@@ -116,6 +118,7 @@ def update_app_item_bundle(
     # nor confirmed to exist.
     collection = get_filtered_app_item(collection_id, active_user, db)
     require_admin_for_dos_commands(body.launch_commands, active_user, collection.launch_commands)
+    require_admin_for_unsandboxed_profile(body.profile_item_id, collection.profile_item_id, active_user, db)
     return app_item_bundle_to_read(
         app_svc.update_app_item_bundle(collection_id, body, db),
         db,

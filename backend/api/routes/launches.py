@@ -23,10 +23,23 @@ from backend.service.launch.history import (
     user_can_view_launch,
 )
 from backend.service.utils.emulator_catalog import resolve_container_enabled
+from backend.service.utils.platform_defaults import defaults_for_platform, lookup_default_profile
 
 logger = get_logger(__name__)
 
 router = APIRouter(prefix="/api/v1", tags=["launches"])
+
+
+def _check_launch_profile(chosen: int | None, platform: str, linked: int | None, user: UserItem, db: Session) -> None:
+    """422 a profile for another emulator or platform; 403 a non-admin choosing one not linked or default."""
+    profile = db.get(ProfileItem, chosen) if chosen and chosen != linked else None
+    if profile is None:
+        return  # no override, the item's own profile, or an unknown id (the coordinator 404s it)
+    emulator, _ = defaults_for_platform(platform)
+    if (profile.emulator_slug, profile.platform) != (emulator, platform):
+        raise HTTPException(status_code=422, detail="This profile is for a different emulator or platform.")
+    if not (user.is_owner or user.is_admin) and profile.id != lookup_default_profile(emulator, platform, db):
+        raise HTTPException(status_code=403, detail="Permission denied: requires owner or admin for this profile.")
 
 
 class LaunchRequest(BaseModel):
@@ -48,6 +61,7 @@ async def launch_collection(
 ):
     # get_filtered_game_item_bundle enforces the caller's restriction/rating filters and 404s otherwise.
     collection = get_filtered_game_item_bundle(collection_id, active_user, db)
+    _check_launch_profile(body.profile_item_id, collection.platform, collection.profile_item_id, active_user, db)
     result = await svc.launch_collection(collection.id, body.profile_item_id, db)
     return LaunchResponse(
         launch_history_id=result.history_id,
@@ -67,6 +81,7 @@ async def launch_app_collection(
     # otherwise. No rating/ceiling filter, Apps have no content_rating concept
     # (backend/models/app.py).
     collection = get_filtered_app_item(collection_id, active_user, db)
+    _check_launch_profile(body.profile_item_id, collection.platform, collection.profile_item_id, active_user, db)
     result = await svc.launch_app_collection(collection.id, body.profile_item_id, db)
     return LaunchResponse(
         launch_history_id=result.history_id,
@@ -80,11 +95,12 @@ async def launch_environment(
     id: int,
     body: LaunchRequest = LaunchRequest(),
     db: Session = Depends(get_db),
-    _: UserItem = require_permission("can_launch_media"),
+    active_user: UserItem = require_permission("can_launch_media"),
 ):
     environment = db.get(EnvironmentItem, id)
     if not environment:
         raise HTTPException(status_code=404, detail="Environment not found.")
+    _check_launch_profile(body.profile_item_id, environment.platform, environment.profile_item_id, active_user, db)
     logger.info("launch_environment route: id=%d platform=%s", id, environment.platform)
     try:
         result = await svc.launch_environment(environment, body.profile_item_id, db)

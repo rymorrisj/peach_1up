@@ -15,6 +15,7 @@ from backend.core.dependencies import (
     get_filtered_game_item_bundles,
     reject_old_era_query_param,
     require_admin_for_dos_commands,
+    require_admin_for_unsandboxed_profile,
     require_permission,
 )
 from backend.core.logger import get_logger
@@ -143,6 +144,7 @@ def create_game_item_bundle(
 ):
     """Create a collection-of-one from a single media path."""
     reject_hidden_path(body.file_path, active_user, db)
+    require_admin_for_unsandboxed_profile(body.profile_item_id, None, active_user, db)
     try:
         collection = lib_svc._ingest_media_entry(
             body.file_path,
@@ -615,6 +617,7 @@ def update_game_item_bundle(
     # Same 404 as a missing bundle, so a hidden item is neither patchable nor confirmed to exist.
     collection = get_filtered_game_item_bundle(collection_id, active_user, db)
     require_admin_for_dos_commands(body.launch_commands, active_user, collection.launch_commands)
+    require_admin_for_unsandboxed_profile(body.profile_item_id, collection.profile_item_id, active_user, db)
     return game_item_bundle_to_read(
         lib_svc.update_library_collection(
             collection_id,

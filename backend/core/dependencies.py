@@ -12,6 +12,7 @@ from backend.models.app import AppItem, AppItemBundle
 from backend.models.game import GameItem, GameItemBundle
 from backend.models.media import MediaItem, MediaItemBundle
 from backend.models.media_restriction import MediaRestriction
+from backend.models.profile import ProfileItem
 from backend.models.user import UserItem
 
 _log = get_logger(__name__)
@@ -193,6 +194,13 @@ def require_admin_for_dos_commands(
     if used and not (active_user.is_owner or active_user.is_admin):
         detail = f"Permission denied: launch commands using {', '.join(sorted(used))} require an owner or admin."
         raise HTTPException(status_code=403, detail=detail)
+
+
+def require_admin_for_unsandboxed_profile(chosen: int | None, stored: int | None, user: UserItem, db: Session) -> None:
+    """403 when a non-admin links an item to a profile whose container_enabled is False (sandbox off)."""
+    profile = db.get(ProfileItem, chosen) if chosen and chosen != stored else None
+    if profile is not None and profile.container_enabled is False and not (user.is_owner or user.is_admin):
+        raise HTTPException(status_code=403, detail="Permission denied: requires owner or admin to link this profile.")
 
 
 def require_game_or_environment_editor(active_user: UserItem = Depends(get_active_user)) -> UserItem:

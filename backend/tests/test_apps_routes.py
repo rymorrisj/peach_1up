@@ -491,3 +491,56 @@ class TestAppPatchDosCommands:
 
         assert resp.status_code == 200, resp.text
         assert bundle.launch_commands == PRIVILEGED_DOS_LINES
+
+
+# Linking a sandbox-off profile: owner or admin only
+
+
+class TestAppLinkSandboxOffProfile:
+    def _link(self, http_client, flags, container_enabled):
+        from backend.tests.test_game_item_bundles_routes import _make_dos_profile
+
+        c, db, app = http_client
+        profile = _make_dos_profile(db, container_enabled)
+        bundle = _make_app_bundle(db, platform="dos")
+        _set_active_user(app, _make_user(db, **flags))
+        resp = c.patch(f"/api/v1/app-item-bundle/{bundle.id}", json={"profile_item_id": profile.id})
+        db.refresh(bundle)
+        return resp, bundle, profile.id
+
+    def test_editor_linking_sandbox_off_profile_is_403(self, http_client):
+        resp, bundle, _ = self._link(http_client, {"can_manage_app": True}, False)
+
+        assert resp.status_code == 403, resp.text
+        assert "owner or admin" in resp.json()["detail"]
+        assert bundle.profile_item_id is None
+
+    @pytest.mark.parametrize(
+        "flags, container_enabled",
+        [
+            ({"is_admin": True, "can_manage_app": True}, False),
+            ({"is_owner": True}, False),
+            ({"can_manage_app": True}, None),
+            ({"can_manage_app": True}, True),
+        ],
+        ids=["admin-off", "owner-off", "editor-default", "editor-on"],
+    )
+    def test_admin_or_sandbox_not_off_links(self, http_client, flags, container_enabled):
+        resp, bundle, profile_id = self._link(http_client, flags, container_enabled)
+
+        assert resp.status_code == 200, resp.text
+        assert bundle.profile_item_id == profile_id
+
+    def test_editor_create_with_sandbox_off_profile_is_403(self, http_client):
+        from backend.models.app import AppItemBundle
+        from backend.tests.test_game_item_bundles_routes import _make_dos_profile
+
+        c, db, app = http_client
+        profile = _make_dos_profile(db, False)
+        _set_active_user(app, _make_user(db, can_manage_app=True))
+
+        body = {"title": "Edit", "file_path": "/library/apps/dos/edit/edit.exe", "profile_item_id": profile.id}
+        resp = c.post("/api/v1/app-items", json=body)
+
+        assert resp.status_code == 403, resp.text
+        assert db.query(AppItemBundle).count() == 0

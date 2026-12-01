@@ -294,7 +294,7 @@ def _resolve_skip_flag(slug: str, field: str) -> bool:
 
     override = _sandbox_setting(slug, field, toml_val)
     if override and not toml_val:
-        _logger.warning(
+        _logger.debug(
             "Settings requested %s=True for '%s', but the descriptor enforces this "
             "limit (%s = false in config/emulators/%s.toml). Ignoring the override; "
             "the Job Object cap stays applied.",

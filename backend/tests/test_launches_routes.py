@@ -13,6 +13,7 @@ test_launch_guards.py and test_launch_error_detection.py. Covers:
     - can_launch_media gating on POST /environment-items/{id}/launch
       (launches.py:50) and the missing-environment 404 branch
     - can_launch_media gating on POST /launches/{id}/stop (launches.py:117)
+    - _check_launch_profile on all three launch routes (profile choice rules)
 
 In-memory SQLModel SQLite + StaticPool + get_active_user/get_db dependency
 overrides, as in test_dependencies_content_rating.py.
@@ -367,3 +368,103 @@ class TestCanLaunchMediaGateStopLaunch:
         assert resp.status_code == 200, resp.text
         assert resp.json() == {"stopped": True}
         assert calls == [(record.id, permitted_user.id)]
+
+
+# ---------------------------------------------------------------------------
+# Profile choice on all three launch routes (_check_launch_profile)
+# ---------------------------------------------------------------------------
+
+
+def _make_profile(db, slug, **overrides):
+    from backend.models import ProfileItem
+
+    kwargs = dict(name=slug, slug=slug, emulator_slug="dosbox-x", platform="dos")
+    kwargs.update(overrides)
+    profile = ProfileItem(**kwargs)
+    db.add(profile)
+    db.commit()
+    db.refresh(profile)
+    return profile
+
+
+LAUNCH_ROUTES = ["game", "app", "environment"]
+ADMIN_FLAGS = pytest.mark.parametrize("flags", [{"is_admin": True}, {"is_owner": True}], ids=["admin", "owner"])
+
+
+@pytest.fixture
+def profile_launch(http_client, monkeypatch):
+    """launch(route, choice, **flags) -> (resp, coordinator calls, chosen id), for a DOS
+    game, app or Environment linked to the "linked" profile."""
+    from backend.api.routes import launches as launches_mod
+    from backend.models.app import AppItemBundle
+    from backend.service.launch.coordinator import LaunchResult
+
+    c, db, app = http_client
+    calls = []
+
+    async def _fake_launch(target, profile_item_id, db):
+        calls.append(profile_item_id)
+        return LaunchResult(history_id=1)
+
+    for name in ("launch_collection", "launch_app_collection", "launch_environment"):
+        monkeypatch.setattr(launches_mod.svc, name, _fake_launch)
+    profiles = {
+        "default": _make_profile(db, "dos-default", is_bundled=True),
+        "linked": _make_profile(db, "dos-linked"),
+        "other": _make_profile(db, "dos-other", container_enabled=False),
+        "foreign": _make_profile(db, "ps1-other", emulator_slug="duckstation", platform="ps1"),
+    }
+    linked = profiles["linked"].id
+    app_bundle = AppItemBundle(title="Edit", platform="dos", profile_item_id=linked)
+    db.add(app_bundle)
+    db.commit()
+    paths = {
+        "game": f"/api/v1/game-item-bundle/{_make_collection(db, profile_item_id=linked).id}/launch",
+        "app": f"/api/v1/app-item-bundle/{app_bundle.id}/launch",
+        "environment": f"/api/v1/environment-items/{_make_environment(db, profile_item_id=linked).id}/launch",
+    }
+
+    def launch(route, choice=None, **flags):
+        _set_active_user(app, _make_user(db, can_launch_media=True, **flags))
+        chosen = profiles[choice].id if choice else None
+        resp = c.post(paths[route], json={"profile_item_id": chosen} if choice else None)
+        return resp, calls, chosen
+
+    return launch
+
+
+@pytest.mark.parametrize("route", LAUNCH_ROUTES)
+class TestLaunchProfileChoice:
+    @pytest.mark.parametrize("flags", [{}, {"is_admin": True}, {"is_owner": True}], ids=["user", "admin", "owner"])
+    def test_profile_for_another_emulator_is_422(self, profile_launch, route, flags):
+        resp, calls, _ = profile_launch(route, "foreign", **flags)
+
+        assert resp.status_code == 422, resp.text
+        assert calls == []
+
+    def test_non_admin_other_profile_is_403(self, profile_launch, route):
+        resp, calls, _ = profile_launch(route, "other")
+
+        assert resp.status_code == 403, resp.text
+        assert "owner or admin" in resp.json()["detail"]
+        assert calls == []
+
+    @pytest.mark.parametrize("choice", ["linked", "default"])
+    def test_non_admin_linked_or_default_launches(self, profile_launch, route, choice):
+        resp, calls, chosen = profile_launch(route, choice)
+
+        assert resp.status_code == 202, resp.text
+        assert calls == [chosen]
+
+    @ADMIN_FLAGS
+    def test_admin_and_owner_choose_any_matching_profile(self, profile_launch, route, flags):
+        resp, calls, chosen = profile_launch(route, "other", **flags)
+
+        assert resp.status_code == 202, resp.text
+        assert calls == [chosen]
+
+    def test_no_profile_launch_unchanged(self, profile_launch, route):
+        resp, calls, _ = profile_launch(route)
+
+        assert resp.status_code == 202, resp.text
+        assert calls == [None]

@@ -1034,3 +1034,64 @@ class TestBundlePatchDosCommands:
 
         assert resp.status_code == 200, resp.text
         assert collection.launch_commands == PRIVILEGED_DOS_LINES
+
+
+# ---------------------------------------------------------------------------
+# Linking a sandbox-off profile: owner or admin only
+# ---------------------------------------------------------------------------
+
+
+def _make_dos_profile(db, container_enabled):
+    from backend.models import ProfileItem
+
+    profile = ProfileItem(name="DOS", slug="dos", emulator_slug="dosbox-x", platform="dos")
+    profile.container_enabled = container_enabled
+    db.add(profile)
+    db.commit()
+    db.refresh(profile)
+    return profile
+
+
+class TestBundleLinkSandboxOffProfile:
+    def _link(self, http_client, flags, container_enabled):
+        c, db, app = http_client
+        profile = _make_dos_profile(db, container_enabled)
+        collection = _make_collection(db)
+        _make_item(db, collection.id)
+        _set_active_user(app, _make_user(db, **flags))
+        resp = c.patch(f"/api/v1/game-item-bundle/{collection.id}", json={"profile_item_id": profile.id})
+        db.refresh(collection)
+        return resp, collection, profile.id
+
+    def test_editor_linking_sandbox_off_profile_is_403(self, http_client):
+        resp, collection, _ = self._link(http_client, {"can_manage_game": True}, False)
+
+        assert resp.status_code == 403, resp.text
+        assert "owner or admin" in resp.json()["detail"]
+        assert collection.profile_item_id is None
+
+    @pytest.mark.parametrize(
+        "flags, container_enabled",
+        [
+            ({"is_admin": True, "can_manage_game": True}, False),
+            ({"is_owner": True}, False),
+            ({"can_manage_game": True}, None),
+            ({"can_manage_game": True}, True),
+        ],
+        ids=["admin-off", "owner-off", "editor-default", "editor-on"],
+    )
+    def test_admin_or_sandbox_not_off_links(self, http_client, flags, container_enabled):
+        resp, collection, profile_id = self._link(http_client, flags, container_enabled)
+
+        assert resp.status_code == 200, resp.text
+        assert collection.profile_item_id == profile_id
+
+    def test_editor_create_with_sandbox_off_profile_is_403(self, http_client):
+        c, db, app = http_client
+        profile = _make_dos_profile(db, False)
+        _set_active_user(app, _make_user(db, can_manage_game=True))
+
+        body = {"title": "Doom", "file_path": "/library/games/dos/doom/doom.exe", "profile_item_id": profile.id}
+        resp = c.post("/api/v1/game-items", json=body)
+
+        assert resp.status_code == 403, resp.text
