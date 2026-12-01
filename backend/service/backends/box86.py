@@ -13,7 +13,7 @@ import threading
 from pathlib import Path
 from typing import Optional, TYPE_CHECKING
 
-from backend.constants import BOX86_PLATFORMS
+from backend.constants import BOX86_DISK_SUFFIXES, BOX86_PLATFORMS
 from backend.core.logger import get_logger
 from backend.core.settings import get_base_path
 from backend.service.utils.disk_utils import has_valid_mbr
@@ -279,7 +279,7 @@ def launch(spec: "LaunchSpec") -> tuple[SandboxProcess, WindowsJobObject]:
             f"{spec.working_image_path}. "
             "Re-register the environment to provision a new disk image."
         )
-    if spec.working_image_path.suffix.lower() not in {".img", ".vhd"}:
+    if spec.working_image_path.suffix.lower() not in BOX86_DISK_SUFFIXES:
         raise ValueError(
             f"Environment '{spec.environment_name}' working_image_path must be a disk image "
             f"(.img or .vhd), not '{spec.working_image_path.suffix}': {spec.working_image_path}. "

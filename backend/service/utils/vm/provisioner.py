@@ -9,18 +9,22 @@ subprocess call directly.
 
 from __future__ import annotations
 
+import re
 import shutil
 from pathlib import Path
+
+from fastapi import HTTPException
 
 from backend.core.logger import get_logger
 from backend.core.settings import get_base_path
 from backend.models.environment import EnvironmentItem
 from backend.service.utils.emulator_catalog import get_86box_profile
-from backend.constants import BOX86_PLATFORMS, DOSBOX_PLATFORMS
+from backend.constants import BOX86_DISK_SUFFIXES, BOX86_PLATFORMS, DOSBOX_PLATFORMS
 from backend.service.utils.platforms_config import get_platforms_config
 from backend.service.utils.ini_writer import patch_ini
 from backend.service.utils.emulator_catalog import get_86box_rom_path, get_install_path
 from backend.service.utils.path_utils import resolve_under
+from backend.service.utils.slug_generator import PLAIN_SLUG_PATTERN
 from backend.service.utils.vm.vhd import _build_vhd_footer
 
 logger = get_logger(__name__)
@@ -52,6 +56,28 @@ def _vm_name(environment: EnvironmentItem) -> str:
     return environment.slug or f"p{environment.id}"
 
 
+def require_disk_suffix(path: Path) -> None:
+    """422 for a disk image 86Box cannot launch. A format is never renamed."""
+    if path.suffix.lower() not in BOX86_DISK_SUFFIXES:
+        accepted = ", ".join(BOX86_DISK_SUFFIXES)
+        raise HTTPException(422, detail=f"Unsupported disk image extension '{path.suffix}'. Accepted: {accepted}.")
+
+
+def dos_image_path(name: str) -> Path:
+    """Where the app creates a DOS image, derived on the server from a plain slug."""
+    if not re.fullmatch(PLAIN_SLUG_PATTERN, name):
+        raise ValueError(f"Environment slug '{name}' cannot name a DOS image.")
+    return resolve_under(get_base_path() / "library" / "system" / "os" / "dos", f"{name}.img")
+
+
+def has_provisioned_disk(platform: str, name: str) -> bool:
+    """True when the place a new disk for *name* would go already holds one."""
+    if platform in DOSBOX_PLATFORMS:
+        return dos_image_path(name).exists()
+    vm_dir = get_base_path() / "emulators" / "86box" / "vms" / name
+    return any((vm_dir / f"disk{suffix}").exists() for suffix in BOX86_DISK_SUFFIXES)
+
+
 def provision_86box_vm(
     environment: EnvironmentItem,
     box86_path: str,
@@ -75,7 +101,6 @@ def provision_86box_vm(
     cfg_dir = resolve_under(vms_base, vm_name)
     if cfg_dir.parent != vms_base or cfg_dir != vms_base / vm_name:  # a stored slug may predate validation
         raise ValueError(f"Environment slug '{vm_name}' does not name its own folder inside emulators/86box/vms.")
-    cfg_dir.mkdir(parents=True, exist_ok=True)
 
     effective_iso_path = None
     if environment.base_image_path:
@@ -96,7 +121,9 @@ def provision_86box_vm(
         is_pre_installed = False
 
     vhd_path = cfg_dir / ("disk" + (base_img.suffix.lower() if is_pre_installed else ".vhd"))
-    if (cfg_dir / "disk.vhd").exists() or vhd_path.exists():
+    require_disk_suffix(vhd_path)
+    cfg_dir.mkdir(parents=True, exist_ok=True)
+    if has_provisioned_disk(platform, vm_name):
         raise FileExistsError(f"A disk already exists in emulators/86box/vms/{vm_name}, it will not be overwritten.")
     cfg_path = Path(box86_config_path(platform, str(vhd_path)))
     vhd_path.touch(exist_ok=False)  # claims the name, so a concurrent run cannot write over it
@@ -184,35 +211,23 @@ def provision_86box_vm(
 def provision_dosbox_drive(
     environment: EnvironmentItem,
 ) -> tuple[str | None, str | None, str | None, str | None, str | None]:
-    """Provision the shared FAT16 C: image for a DOS environment.
+    """Create the FAT16 C: image for a DOS environment at its derived path.
 
-    Unlike the 86Box path, DOSBox-X environments do not need a machine config
-    file (a per-launch temp conf is generated at launch time), so config_path
-    stays null. ``working_image_path`` is preset on the seeded environment; this
-    formats a real, correctly-structured FAT16 filesystem at that path via the
-    shared ``format_fat16`` service so DOSBox-X mounts a valid C: on first use.
+    DOSBox-X needs no machine config file, so config_path stays null. A stored
+    working_image_path is ignored and an existing file is never overwritten.
 
     Returns the (base, working, config, install, rom) tuple shared with the
-    86Box path; only ``working`` is populated. Raises loudly on any failure —
-    a missing preset path, an out-of-range size, or a formatting error, rather
-    than degrading into an opaque DOSBox-X console error at launch.
+    86Box path; only ``working`` is populated. Raises on any failure.
     """
     platform = environment.platform
     if platform not in DOSBOX_PLATFORMS:
         raise ValueError(f"provision_dosbox_drive: unsupported platform '{platform}'")
 
     from backend.service.utils.fat import format_fat16
-    from backend.service.utils.path_utils import normalise_path
 
-    if not environment.working_image_path:
-        raise RuntimeError(
-            f"DOS environment '{environment.slug or environment.id}' has no "
-            "working_image_path preset, cannot provision its C: drive."
-        )
-
-    target = normalise_path(environment.working_image_path)
+    target = dos_image_path(_vm_name(environment))
     if target.exists():
-        return None, str(target), None, None, None
+        raise FileExistsError(f"A disk already exists at os/dos/{target.name}, it will not be overwritten.")
 
     size_mb = _load_default_disk_size_mb(platform)
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -226,10 +241,12 @@ def provision_dosbox_drive(
             f"only {usage.free // (1024 * 1024)} MiB free in {target.parent}."
         )
 
-    # format_fat16 refuses to overwrite an existing file and validates the
-    # size against the FAT16 range, raising RuntimeError on either, surfaced
-    # to the caller as a normal Python exception, never a silent fallback.
-    format_fat16(target, size_mb)
+    try:
+        format_fat16(target, size_mb)  # opens the file exclusively
+    except OSError as exc:
+        if not isinstance(exc, FileExistsError):  # any other failure is on a file this call made
+            target.unlink(missing_ok=True)
+        raise
     logger.info("Provisioned DOS drive image %s (%d MB)", target, size_mb)
     return None, str(target), None, None, None
 

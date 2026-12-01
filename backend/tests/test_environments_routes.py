@@ -19,7 +19,7 @@ from backend.tests.test_normalise_path import (  # noqa: F401, shared fixtures a
     protected_target,
     unc_no_disk,
 )
-from backend.tests.test_vm_provisioner import footer_calls  # noqa: F401, shared fixture
+from backend.tests.test_vm_provisioner import dos_root, footer_calls  # noqa: F401, shared fixtures
 
 
 def _owner_user():
@@ -712,19 +712,47 @@ def box86_vm(tmp_path, monkeypatch, footer_calls):  # noqa: F811
 
 
 class TestCreateProvisioning:
-    def test_an_existing_disk_is_a_409_and_is_left_alone(self, client, box86_vm):
+    @pytest.mark.parametrize("disk_name", ["disk.vhd", "disk.img"])
+    def test_an_explicit_slug_on_an_existing_disk_is_a_409(self, client, box86_vm, disk_name):
         from backend.models.environment import EnvironmentItem
 
         c, db = client
-        disk = Path(_image(box86_vm / "disk.vhd"))
+        disk = Path(_image(box86_vm / disk_name))
 
-        resp = c.post(URL, json=_body())
+        resp = c.post(URL, json=_body(slug="win98-box"))
 
         assert resp.status_code == 409, resp.text
         assert "A disk already exists" in resp.json()["detail"]
         assert disk.read_bytes() == b"x" * 1024
-        assert [p.name for p in box86_vm.iterdir()] == ["disk.vhd"]
+        assert [p.name for p in box86_vm.iterdir()] == [disk_name]
         assert db.query(EnvironmentItem).count() == 0
+
+    @pytest.mark.parametrize("disk_name", ["disk.vhd", "disk.img"])
+    def test_an_auto_slug_skips_a_folder_that_holds_a_disk(self, client, box86_vm, disk_name):
+        c, _ = client
+        disk = Path(_image(box86_vm / disk_name))
+
+        resp = c.post(URL, json=_body())
+
+        assert resp.status_code == 201, resp.text
+        assert resp.json()["slug"] == "win98-box-2"
+        assert [p.name for p in box86_vm.iterdir()] == [disk_name]
+        assert disk.read_bytes() == b"x" * 1024
+
+    @pytest.mark.parametrize("field", ["working_image_path", "base_image_path"])
+    def test_an_unsupported_extension_is_a_422_listing_the_accepted_ones(self, client, box86_vm, tmp_path, field):
+        from backend.models.environment import EnvironmentItem
+
+        c, db = client
+        image = tmp_path / "installed.raw"
+        image.write_bytes(b"\x00" * 510 + b"\x55\xaa")
+
+        resp = c.post(URL, json=_body(**{field: str(image)}))
+
+        detail = "Unsupported disk image extension '.raw'. Accepted: .img, .vhd."
+        assert (resp.status_code, resp.json()) == (422, {"detail": detail})
+        assert db.query(EnvironmentItem).count() == 0
+        assert not box86_vm.exists()
 
     def test_a_retry_after_a_failed_provisioning_succeeds(self, client, box86_vm, monkeypatch):
         import backend.service.utils.vm.provisioner as provisioner_mod
@@ -746,6 +774,58 @@ class TestCreateProvisioning:
 
         assert retried.status_code == 201, retried.text
         assert sorted(p.name for p in box86_vm.iterdir()) == ["86box.cfg", "disk.vhd"]
+
+
+DOS_BODY = {"name": "DOS", "platform": "dos", "emulator_slug": "dosbox-x"}
+
+
+class TestCreateDosEnvironment:
+    def test_create_with_no_image_makes_one_at_the_derived_path(self, client, dos_root):  # noqa: F811
+        c, _ = client
+
+        resp = c.post(URL, json=DOS_BODY)
+
+        assert resp.status_code == 201, resp.text
+        image = dos_root / "dos.img"
+        assert (resp.json()["working_image_path"], resp.json()["config_path"]) == (str(image), None)
+        assert image.is_file()
+
+    def test_an_occupied_derived_path(self, client, dos_root):  # noqa: F811
+        """409 for an explicit slug, the next free name for an auto one."""
+        from backend.models.environment import EnvironmentItem
+
+        c, db = client
+        existing = Path(_image(dos_root / "dos.img"))
+
+        refused = c.post(URL, json={**DOS_BODY, "slug": "dos"})
+        assert db.query(EnvironmentItem).count() == 0
+        created = c.post(URL, json=DOS_BODY)
+
+        assert refused.status_code == 409, refused.text
+        assert created.status_code == 201, created.text
+        assert created.json()["slug"] == "dos-2"
+        assert created.json()["working_image_path"] == str(dos_root / "dos-2.img")
+        assert existing.read_bytes() == b"x" * 1024
+
+
+class TestSeededDosEnvironment:
+    def test_it_seeds_without_an_image_and_shows_missing(self, client, tmp_path, monkeypatch):
+        import backend.core.settings as settings_mod
+        from backend.core.startup_seed import _seed_default_profiles, _seed_dosbox_environments
+        from backend.service.utils import emulator_catalog
+
+        c, db = client
+        monkeypatch.setattr(settings_mod, "get_base_path", lambda: tmp_path)
+        monkeypatch.setattr(emulator_catalog, "get_install_path", lambda slug: tmp_path)
+
+        assert _seed_default_profiles(db) and _seed_dosbox_environments(db)
+        db.commit()
+
+        [row] = c.get(URL).json()
+        assert (row["slug"], row["is_present"]) == ("dos", False)
+        reasons = [c.get(URL, params={"platform": p}).json()[0]["launch_blocked_reason"] for p in ("dos", "win98")]
+        assert reasons == [None, "environment_not_present"]
+        assert not (tmp_path / "library").exists()
 
 
 class TestUpdateImagePaths:
@@ -811,13 +891,15 @@ class TestComputeEnvironmentPresence:
         )
         assert compute_environment_presence(environment) is False
 
-    def test_not_present_when_working_present_but_base_missing(self, tmp_path):
+    @pytest.mark.parametrize("base_name,present", [(None, True), ("missing-base.img", False)])
+    def test_a_base_image_is_optional_but_a_configured_one_must_exist(self, tmp_path, base_name, present):
         from backend.service.environments.environments import compute_environment_presence
 
         working = tmp_path / "working.img"
         working.write_bytes(b"w" * 1024)
-        environment = self._env(working_image_path=str(working), base_image_path=None)
-        assert compute_environment_presence(environment) is False
+        base = str(tmp_path / base_name) if base_name else None
+        environment = self._env(working_image_path=str(working), base_image_path=base)
+        assert compute_environment_presence(environment) is present
 
     def test_not_present_when_working_image_fails_integrity_probe(self, tmp_path):
         from backend.service.environments.environments import compute_environment_presence
@@ -829,50 +911,32 @@ class TestComputeEnvironmentPresence:
         environment = self._env(working_image_path=str(working), base_image_path=str(base))
         assert compute_environment_presence(environment) is False
 
-    # DOS launches mount the per-item drive, not working_image_path. A DOS
-    # Environment (including the seeded one, which has no base image) is
-    # present when DOSBox-X is installed and any configured base image exists.
+    # A DOS Environment needs DOSBox-X and, like any other, its working image.
 
-    def test_dos_platform_present_without_base_image_when_dosbox_installed(self, monkeypatch):
-        from pathlib import Path
+    @pytest.mark.parametrize(
+        "installed,working,base,present",
+        [
+            (True, "c.img", None, True),
+            (True, "c.img", "base.img", True),
+            (True, "c.img", "missing-base.img", False),
+            (True, "missing.img", None, False),
+            (True, None, None, False),
+            (False, "c.img", None, False),
+        ],
+    )
+    def test_dos_platform_presence(self, tmp_path, monkeypatch, installed, working, base, present):
         from backend.service.environments.environments import compute_environment_presence
         from backend.service.utils import emulator_catalog
 
-        monkeypatch.setattr(emulator_catalog, "get_install_path", lambda slug: Path("/fake/dosbox-x"))
-        environment = self._env(platform="dos", emulator_slug="dosbox-x", working_image_path=None, base_image_path=None)
-        assert compute_environment_presence(environment) is True
-
-    def test_dos_platform_not_present_when_dosbox_not_installed(self, monkeypatch):
-        from backend.service.environments.environments import compute_environment_presence
-        from backend.service.utils import emulator_catalog
-
-        monkeypatch.setattr(emulator_catalog, "get_install_path", lambda slug: None)
-        environment = self._env(platform="dos", emulator_slug="dosbox-x", working_image_path=None, base_image_path=None)
-        assert compute_environment_presence(environment) is False
-
-    def test_dos_platform_present_when_base_image_present(self, tmp_path, monkeypatch):
-        from pathlib import Path
-        from backend.service.environments.environments import compute_environment_presence
-        from backend.service.utils import emulator_catalog
-
-        monkeypatch.setattr(emulator_catalog, "get_install_path", lambda slug: Path("/fake/dosbox-x"))
-        base = tmp_path / "base.img"
-        base.write_bytes(b"b" * 512)
-        environment = self._env(platform="dos", emulator_slug="dosbox-x", base_image_path=str(base))
-        assert compute_environment_presence(environment) is True
-
-    def test_dos_platform_not_present_when_base_image_missing_on_disk(self, tmp_path, monkeypatch):
-        from pathlib import Path
-        from backend.service.environments.environments import compute_environment_presence
-        from backend.service.utils import emulator_catalog
-
-        monkeypatch.setattr(emulator_catalog, "get_install_path", lambda slug: Path("/fake/dosbox-x"))
+        binary = Path("/fake/dosbox-x") if installed else None
+        monkeypatch.setattr(emulator_catalog, "get_install_path", lambda slug: binary)
+        for name in ("c.img", "base.img"):
+            (tmp_path / name).write_bytes(b"x" * 512)
+        working_path, base_path = (str(tmp_path / name) if name else None for name in (working, base))
         environment = self._env(
-            platform="dos",
-            emulator_slug="dosbox-x",
-            base_image_path=str(tmp_path / "missing-base.img"),
+            platform="dos", emulator_slug="dosbox-x", working_image_path=working_path, base_image_path=base_path
         )
-        assert compute_environment_presence(environment) is False
+        assert compute_environment_presence(environment) is present
 
     def test_system_environment_present_when_binary_installed(self, monkeypatch):
         from pathlib import Path

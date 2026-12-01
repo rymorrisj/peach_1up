@@ -4,7 +4,7 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile
 from sqlalchemy.orm import Session
 
-from backend.constants import PC_PLATFORMS
+from backend.constants import DOSBOX_PLATFORMS, PC_PLATFORMS
 from backend.core.database import get_db
 from backend.core.dependencies import get_active_user, reject_old_era_query_param, require_permission
 from backend.core.logger import get_logger
@@ -63,7 +63,11 @@ def list_environment_items(
             # Presence first (evaluate_launch_readiness never checks the disk),
             # then not provisioned / not installed. No platform compatibility
             # rule: every Environment is a candidate.
-            if not data.is_present:
+            usable = data.is_present
+            if platform in DOSBOX_PLATFORMS and p.platform in DOSBOX_PLATFORMS:
+                # A DOS item runs from its own drive, so a missing DOS image does not block it.
+                usable = plat_svc.compute_environment_presence(p, require_working=False)
+            if not usable:
                 data.launch_blocked_reason = "environment_not_present"
             else:
                 data.launch_blocked_reason = evaluate_launch_readiness(

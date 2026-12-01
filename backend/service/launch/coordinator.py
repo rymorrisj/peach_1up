@@ -11,6 +11,7 @@ from fastapi import HTTPException
 from sqlalchemy import update
 from sqlalchemy.orm import Session
 
+from backend.constants import BOX86_PLATFORMS, DOSBOX_PLATFORMS
 from backend.core import process_registry
 from backend.core.logger import get_logger
 from backend.core.process_registry import ProcessEntry
@@ -424,6 +425,14 @@ async def launch(spec: LaunchSpec, db: Session) -> LaunchResult:
     # is_environment: an environment launch rather than a library collection.
     is_environment = spec.collection_id is None
 
+    # Neither file is recreated. A DOS library item runs from its own drive, not the Environment image.
+    boots_image = spec.platform in BOX86_PLATFORMS or (spec.platform in DOSBOX_PLATFORMS and is_environment)
+    if boots_image and spec.working_image_path and not spec.working_image_path.is_file():
+        raise HTTPException(status_code=422, detail=f"Environment working image not found: {spec.working_image_path}")
+    if spec.platform in BOX86_PLATFORMS and spec.config_path and not spec.config_path.is_file():
+        detail = f"86Box config not found. Put 86box.cfg at {spec.config_path}, beside the working image."
+        raise HTTPException(status_code=422, detail=detail)
+
     # Reserve both guard keys before any spawn work starts. The check and the
     # reservation happen atomically under process_registry's lock, so a
     # concurrent second request for the same profile or (emulator_slug,
@@ -654,7 +663,8 @@ async def _launch_entity(entity: "LaunchableEntity", profile_item_id: int | None
                 },
             )
 
-        resolved_install_path, resolved_rom_path = await _ensure_environment_provisioned(environment_record, db)
+        if entity.platform not in DOSBOX_PLATFORMS:  # a DOS item runs from its own drive
+            resolved_install_path, resolved_rom_path = await _ensure_environment_provisioned(environment_record, db)
 
     drive = hydrate_drive_for_entity(entity, db)
 
@@ -766,6 +776,8 @@ async def _ensure_environment_provisioned(environment: EnvironmentItem, db: Sess
                 environment.config_path = config_path
             db.commit()
             db.refresh(environment)
+        except HTTPException:
+            raise
         except Exception as exc:
             logger.exception("On-launch provisioning failed for environment %d", environment.id)
             raise HTTPException(

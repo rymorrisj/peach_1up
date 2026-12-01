@@ -7,6 +7,7 @@ module, which is built from config/platforms.yaml.
 from backend.constants_generated import PC_PLATFORMS, PLATFORM_BACKENDS, BackendSlug, Platform, PlatformValue
 
 __all__ = [
+    "BOX86_DISK_SUFFIXES",
     "BOX86_PLATFORMS",
     "DOSBOX_PLATFORMS",
     "PC_PLATFORMS",
@@ -23,6 +24,9 @@ DOSBOX_PLATFORMS: frozenset[str] = frozenset(
 BOX86_PLATFORMS: frozenset[str] = frozenset(
     p for p, backend in PLATFORM_BACKENDS.items() if backend == BackendSlug.BOX86.value
 )
+
+# The disk image formats 86Box launches.
+BOX86_DISK_SUFFIXES: tuple[str, ...] = (".img", ".vhd")
 
 # Marker stored in GameItem.detection_reason when a user, not formatscout,
 # chose the bundle's platform (at import or via PATCH). Display text only:

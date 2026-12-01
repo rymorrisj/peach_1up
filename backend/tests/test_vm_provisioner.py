@@ -3,7 +3,7 @@
 Covers _load_default_disk_size_mb against the real platforms.yaml (the pattern
 test_sandbox.py uses for _load_platform_limits), provision_86box_vm's path
 structure with the image write stubbed out, its VM folder and no-overwrite
-guards, and provision_dosbox_drive's preconditions.
+guards, and provision_dosbox_drive's derived path and cleanup.
 """
 
 from pathlib import Path
@@ -99,10 +99,7 @@ def _pre_installed_image(path: Path) -> str:
 
 
 class TestProvision86BoxVmPathStructure:
-    """Only the 86Box path has a fixed layout to assert on
-    (emulators/86box/vms/<slug>/); provision_dosbox_drive writes to a
-    caller-supplied working_image_path.
-    """
+    """The 86Box layout, emulators/86box/vms/<slug>/. The DOS one is covered below."""
 
     def test_image_and_config_land_under_vms_slug_dir_not_cwd(self, tmp_path, footer_calls):
         iso_path, vhd_path_str, cfg_path_str = _provision(tmp_path)
@@ -208,66 +205,72 @@ class TestProvision86BoxVmGuards:
 
 
 # ---------------------------------------------------------------------------
-# provision_dosbox_drive preconditions
+# provision_dosbox_drive, derived path
 # ---------------------------------------------------------------------------
 
 
+@pytest.fixture
+def dos_root(tmp_path, monkeypatch):
+    """Root the provisioner at tmp_path with the smallest FAT16 size. Returns the DOS image folder."""
+    import backend.service.utils.vm.provisioner as provisioner_mod
+
+    monkeypatch.setattr(provisioner_mod, "get_base_path", lambda: tmp_path)
+    monkeypatch.setattr(provisioner_mod, "_load_default_disk_size_mb", lambda platform: 10)
+    return tmp_path.resolve() / "library" / "system" / "os" / "dos"
+
+
+def _provision_dos(*, slug="my-dos-env", platform="dos", working_image_path=None):
+    from backend.service.utils.vm.provisioner import provision_dosbox_drive
+
+    environment = types.SimpleNamespace(platform=platform, slug=slug, id=1, working_image_path=working_image_path)
+    return provision_dosbox_drive(environment)
+
+
 class TestProvisionDosboxDrive:
-    def test_existing_working_image_is_returned_without_reformatting(self, tmp_path, monkeypatch):
-        """CLAUDE.md: never write to or overwrite an existing image. A second
-        provision pass on an already-provisioned environment must be a no-op,
-        not a reformat that discards the user's installed DOS software."""
-        import backend.service.utils.vm.provisioner as provisioner_mod
+    @pytest.mark.parametrize("stored", [None, "elsewhere/c.img"])
+    def test_creates_the_image_at_the_derived_path_only(self, tmp_path, dos_root, stored):
+        result = _provision_dos(working_image_path=str(tmp_path / stored) if stored else None)
+
+        target = dos_root / "my-dos-env.img"
+        assert result == (None, str(target), None, None, None)
+        assert target.stat().st_size >= 10 * 1024 * 1024
+        assert not (tmp_path / "elsewhere").exists()
+
+    def test_an_existing_image_is_never_overwritten(self, dos_root):
+        """CLAUDE.md: never write to or overwrite an existing image."""
+        existing = dos_root / "my-dos-env.img"
+        existing.parent.mkdir(parents=True)
+        existing.write_bytes(b"installed system")
+
+        with pytest.raises(FileExistsError, match="will not be overwritten"):
+            _provision_dos()
+
+        assert existing.read_bytes() == b"installed system"
+
+    def test_a_failed_format_removes_the_partial_file(self, dos_root, monkeypatch):
         from backend.service.utils import fat as fat_mod
 
-        existing = tmp_path / "drives" / "c.img"
-        existing.parent.mkdir(parents=True)
-        existing.write_bytes(b"\xf8" * 1024)
+        def _fail(path, size_mb):
+            path.write_bytes(b"partial")
+            raise OSError("disk full")
 
-        def _format_should_not_be_called(*a, **kw):
-            raise AssertionError("format_fat16 must not touch an existing image")
+        monkeypatch.setattr(fat_mod, "format_fat16", _fail)
 
-        monkeypatch.setattr(fat_mod, "format_fat16", _format_should_not_be_called)
+        with pytest.raises(OSError, match="disk full"):
+            _provision_dos()
 
-        environment = types.SimpleNamespace(
-            platform="dos",
-            slug="my-dos-env",
-            id=1,
-            working_image_path=str(existing),
-        )
+        assert list(dos_root.iterdir()) == []
 
-        result = provisioner_mod.provision_dosbox_drive(environment)
+    @pytest.mark.parametrize("slug", ["x/../other", "..", "nested/folder", "/outside"])
+    def test_a_stored_slug_that_is_not_plain_creates_nothing(self, tmp_path, dos_root, slug):
+        with pytest.raises(ValueError):
+            _provision_dos(slug=slug)
 
-        assert result == (None, str(existing.resolve()), None, None, None)
-        assert existing.read_bytes() == b"\xf8" * 1024
+        assert not (tmp_path / "library").exists()
 
-    def test_missing_working_image_path_raises(self, tmp_path):
-        """The path is preset when the environment row is seeded, so an unset
-        one means seeding is broken; fail loudly rather than inventing a path."""
-        import backend.service.utils.vm.provisioner as provisioner_mod
-
-        environment = types.SimpleNamespace(
-            platform="dos",
-            slug="my-dos-env",
-            id=1,
-            working_image_path=None,
-        )
-
-        with pytest.raises(RuntimeError, match="no.*working_image_path"):
-            provisioner_mod.provision_dosbox_drive(environment)
-
-    def test_unsupported_platform_raises(self, tmp_path):
-        import backend.service.utils.vm.provisioner as provisioner_mod
-
-        environment = types.SimpleNamespace(
-            platform="win95",
-            slug="my-env",
-            id=1,
-            working_image_path=str(tmp_path / "c.img"),
-        )
-
+    def test_unsupported_platform_raises(self, dos_root):
         with pytest.raises(ValueError, match="unsupported platform 'win95'"):
-            provisioner_mod.provision_dosbox_drive(environment)
+            _provision_dos(platform="win95")
 
 
 # INTEGRATION TEST NEEDED: the VHD write itself is stubbed above

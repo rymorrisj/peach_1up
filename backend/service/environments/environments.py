@@ -13,10 +13,10 @@ from backend.models.environment import SLUG_MAX_LENGTH, EnvironmentItem, Environ
 from backend.service.media.file_access import PATH_REJECTED
 from backend.service.utils.confirmation_tokens import consume as _consume
 from backend.service.utils.path_utils import is_untrusted_remote_path, resolve_under, sanitize_relative_path
-from backend.constants import DOSBOX_PLATFORMS, PC_PLATFORMS
+from backend.constants import BOX86_PLATFORMS, DOSBOX_PLATFORMS, PC_PLATFORMS
 from backend.service.utils.platform_defaults import PROVISIONABLE_PLATFORMS
 from backend.service.utils.slug_generator import slugify, unique_slug
-from backend.service.utils.vm.provisioner import box86_config_path
+from backend.service.utils.vm.provisioner import box86_config_path, has_provisioned_disk, require_disk_suffix
 
 
 def _validate_image_path(path_str: str, *, must_exist: bool = True) -> Path:
@@ -71,21 +71,14 @@ def _probe_image_integrity(path: Path) -> bool:
     return True
 
 
-def _environment_files_present(platform: str, working: str | None, base: str | None) -> bool:
-    if platform in DOSBOX_PLATFORMS:
-        # DOS launches mount the per-item drive instead of working_image_path
-        # (see provision_dosbox_drive). base_image_path is optional for DOS:
-        # only a configured base image that is missing on disk fails here.
-        return not base or Path(base).is_file()
-
-    working_ok = bool(working and Path(working).is_file())
-    base_ok = bool(base and Path(base).is_file())
-    if not (working_ok and base_ok):
+def _environment_files_present(working: str | None, base: str | None, require_working: bool) -> bool:
+    # A base image is optional. A configured one that is missing on disk fails.
+    if base and not Path(base).is_file():
         return False
-    return _probe_image_integrity(Path(working))
+    return not require_working or bool(working) and _probe_image_integrity(Path(working))
 
 
-def compute_environment_presence(environment: EnvironmentItem) -> bool:
+def compute_environment_presence(environment: EnvironmentItem, *, require_working: bool = True) -> bool:
     """Uncached, boolean presence check for *environment*, safe to call on every
     read (list/detail/summary endpoints), nothing is persisted or cached, so
     this can never go stale the way the old persisted status column did.
@@ -99,7 +92,7 @@ def compute_environment_presence(environment: EnvironmentItem) -> bool:
             return False
         if environment.is_system:
             return True
-    return _environment_files_present(environment.platform, environment.working_image_path, environment.base_image_path)
+    return _environment_files_present(environment.working_image_path, environment.base_image_path, require_working)
 
 
 def _commit_environment(db: Session) -> None:
@@ -127,6 +120,8 @@ def create_environment_item(body: EnvironmentItemCreate, db: Session) -> Environ
         environment_data["base_image_path"] = str(_validate_image_path(body.base_image_path))
     if body.working_image_path:
         environment_data["working_image_path"] = str(_validate_image_path(body.working_image_path))
+        if body.platform in BOX86_PLATFORMS:
+            require_disk_suffix(Path(environment_data["working_image_path"]))
         # A working_image_path supplied directly in the create request is the
         # pre-installed-HDD-image path (SCOPE.md P2's primary media path): the
         # OS is already present the moment it's registered, launch-ready
@@ -143,7 +138,10 @@ def create_environment_item(body: EnvironmentItemCreate, db: Session) -> Environ
         base = re.sub("-+", "-", slugify(environment.name, fallback="environment"))[: SLUG_MAX_LENGTH - 8]
         environment.slug = unique_slug(
             base.rstrip("-"),
-            lambda s: db.query(EnvironmentItem).filter(EnvironmentItem.slug == s).first() is not None,
+            lambda s: (
+                db.query(EnvironmentItem).filter(EnvironmentItem.slug == s).first() is not None
+                or has_provisioned_disk(environment.platform, s)
+            ),
             fallback="environment",
         )
     db.add(environment)
@@ -177,6 +175,8 @@ def create_environment_item(body: EnvironmentItemCreate, db: Session) -> Environ
             # healthy row to both the DB and the caller.
             db.delete(environment)
             db.commit()
+            if isinstance(exc, HTTPException):
+                raise
             raise HTTPException(
                 status_code=409 if isinstance(exc, FileExistsError) else 500,
                 detail=f"Environment provisioning failed: {exc}",

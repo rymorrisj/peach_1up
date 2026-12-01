@@ -86,7 +86,15 @@ class TestAppOwnedPaths:
     def test_code_and_state_folders_are_refused(self, app_root, name):
         _assert_rejected(str(app_root / name))
 
-    @pytest.mark.parametrize("name", ["", "library/software/games/doom.iso", "emulators/86box/vms/a/disk.vhd"])
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "",
+            "library/software/games/doom.iso",
+            "library/system/os/dos/dos.img",
+            "emulators/86box/vms/a/disk.vhd",
+        ],
+    )
     def test_app_root_and_unlisted_folders_under_it_are_allowed(self, app_root, name):
         from backend.service.utils.path_utils import normalise_path
 

@@ -65,7 +65,7 @@ def format_fat16(img_path: Path, size_mb: int) -> None:
     aligned_sectors = math.ceil(geo["total_sectors"] / cylinder_sectors) * cylinder_sectors
     total_bytes = aligned_sectors * _BYTES_PER_SECTOR
 
-    with img_path.open("wb") as f:
+    with img_path.open("xb") as f:
         f.seek(total_bytes - 1)
         f.write(b"\x00")
 

@@ -463,6 +463,8 @@ class TestEnvironmentEmulatorPath:
 
         monkeypatch.setattr(router_mod, "dispatch", fake_dispatch)
         _, environment = _make_dos_environment(mem_session)
+        environment.working_image_path = str(binary)  # a direct launch needs the image to exist
+        mem_session.commit()
 
         _run(launch_environment(environment, None, mem_session))
 
@@ -501,3 +503,65 @@ class TestEnvironmentEmulatorPath:
 
         assert spec.slug == "86box"
         assert spec.executable_path == provisioned_path
+
+
+# ---------------------------------------------------------------------------
+# 8. A missing Environment file is a 422 before anything is dispatched. A DOS
+#    library item runs from its own drive and is not affected.
+# ---------------------------------------------------------------------------
+
+
+class TestMissingEnvironmentFiles:
+    @pytest.mark.parametrize(
+        "platform,emulator,on_disk,expected",
+        [
+            ("dos", "dosbox-x", [], "Environment working image not found"),
+            ("win98", "86box", ["86box.cfg"], "Environment working image not found"),
+            ("win98", "86box", ["disk.img"], "86Box config not found. Put 86box.cfg at"),
+        ],
+    )
+    def test_environment_launch_is_422_and_dispatches_nothing(
+        self, mem_session, monkeypatch, tmp_path, platform, emulator, on_disk, expected
+    ):
+        from backend.models.launch_history import LaunchHistory
+        from backend.service.launch.coordinator import launch_environment
+
+        for name in on_disk:
+            (tmp_path / name).write_bytes(b"x")
+        dispatch = MagicMock()
+        _patch_backend_router(monkeypatch, dispatch)
+        profile = _make_profile(mem_session, name="Box", emulator_slug=emulator, user_item_id=1, platform=platform)
+        environment = _make_environment(mem_session, profile=profile, platform=platform)
+        environment.working_image_path = str(tmp_path / "disk.img")
+        mem_session.commit()
+
+        with pytest.raises(HTTPException) as caught:
+            _run(launch_environment(environment, None, mem_session))
+
+        assert caught.value.status_code == 422
+        assert expected in caught.value.detail
+        assert str(tmp_path) in caught.value.detail
+        dispatch.assert_not_called()
+        assert mem_session.query(LaunchHistory).count() == 0
+
+    @pytest.mark.parametrize("image_name", [None, "missing.img"])
+    def test_a_dos_library_game_still_launches(self, mem_session, monkeypatch, tmp_path, image_name):
+        import backend.service.utils.vm as vm_mod
+        from backend.service.launch import coordinator
+
+        dispatch = MagicMock(return_value=(_make_proc(), _make_job()))
+        _patch_backend_router(monkeypatch, dispatch)
+        monkeypatch.setattr(coordinator, "hydrate_drive_for_entity", lambda entity, db: None)
+        provision = MagicMock(side_effect=AssertionError("a DOS item must not provision"))
+        monkeypatch.setattr(vm_mod, "provision_environment", provision)
+        profile = _make_profile(mem_session, name="Dos", emulator_slug="dosbox-x", user_item_id=1, platform="dos")
+        item = _make_item(mem_session, profile=profile, platform="dos")
+        environment = _make_environment(mem_session, profile=profile, platform="dos")
+        environment.working_image_path = str(tmp_path / image_name) if image_name else None
+        item.environment_item_id = environment.id
+        mem_session.commit()
+
+        _run(coordinator.launch_collection(item.id, None, mem_session))
+
+        dispatch.assert_called_once()
+        provision.assert_not_called()
