@@ -27,21 +27,6 @@ path_key = "install_dir"
 access = "rw"
 mode = "grant"
 
-[[container_broker_files]]
-path_key = "dev_hdd0"
-access = "rw"
-mode = "inherit"
-
-[[container_broker_files]]
-path_key = "dev_flash"
-access = "rw"
-mode = "inherit"
-
-[[container_broker_files]]
-path_key = "dev_bdvd"
-access = "rw"
-mode = "inherit"
-
 [[dependencies]]
 name = "ps3-firmware"
 acquire_method = "user_supplied"
