@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import time
@@ -160,14 +161,11 @@ def _reconcile_folder_to_slug(folder: Path, slug: str, db: Session, *, undo_stac
             scan). Fails loud rather than leaving the DB slug and on-disk
             folder name silently mismatched.
     """
-    try:
-        target = resolve_under(folder.parent, slug)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=f"Slug-based folder name is invalid: {exc}")
-    if target == folder.resolve():
-        return folder
-    if target.exists():
-        if _folder_is_db_tracked(target, db):
+    entry = folder.parent / slug
+    # lexists never follows links, so any symlink here (broken or escaping too) counts as occupied.
+    # Non-plain slugs skip this so resolve_under judges them before unique_slug can rewrite them.
+    if slug == slugify(slug) and entry != folder and os.path.lexists(entry):
+        if _folder_is_db_tracked(entry, db):
             raise HTTPException(
                 status_code=409,
                 detail=f"A folder named '{slug}' already exists in the media library.",
@@ -175,15 +173,16 @@ def _reconcile_folder_to_slug(folder: Path, slug: str, db: Session, *, undo_stac
         slug = unique_slug(
             slug,
             lambda s: (
-                s != folder.name and ((folder.parent / s).exists() or _folder_is_db_tracked(folder.parent / s, db))
+                s != folder.name
+                and (os.path.lexists(folder.parent / s) or _folder_is_db_tracked(folder.parent / s, db))
             ),
         )
-        try:
-            target = resolve_under(folder.parent, slug)
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=f"Slug-based folder name is invalid: {exc}")
-        if target == folder.resolve():
-            return folder
+    try:
+        target = resolve_under(folder.parent, slug)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=f"Slug-based folder name is invalid: {exc}")
+    if target == folder.resolve():
+        return folder
     rename_exc: OSError | None = None
     for delay in (0.0, *_FOLDER_RENAME_RETRY_DELAYS):
         if delay:
