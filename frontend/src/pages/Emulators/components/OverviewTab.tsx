@@ -8,10 +8,10 @@ type BiosItem = components['schemas']['BiosItem'];
 interface OverviewTabProps {
   entry: CatalogEntry;
   platforms: string[];
-  isReady: boolean | string | null | undefined;
+  isReady: boolean | undefined;
   emulatorProfilesCount: number;
   emulatorBios: BiosItem[];
-  sandboxSaving: boolean;
+  sandboxDisabled: boolean;
   onSandboxToggle: (
     field: 'container_enabled' | 'skip_cpu_limit' | 'skip_memory_limit',
     value: boolean,
@@ -32,7 +32,7 @@ export function OverviewTab({
   isReady,
   emulatorProfilesCount,
   emulatorBios,
-  sandboxSaving,
+  sandboxDisabled,
   onSandboxToggle,
   onShowLimitations,
   isInstalling,
@@ -171,20 +171,20 @@ export function OverviewTab({
               <SandboxToggle
                 label="AppContainer"
                 value={entry.container_enabled ?? false}
-                disabled={sandboxSaving}
+                disabled={sandboxDisabled}
                 onChange={(v) => onSandboxToggle('container_enabled', v)}
               />
             )}
             <SandboxToggle
               label="CPU limit enabled"
               value={!(entry.skip_cpu_limit ?? false)}
-              disabled={sandboxSaving}
+              disabled={sandboxDisabled}
               onChange={(v) => onSandboxToggle('skip_cpu_limit', !v)}
             />
             <SandboxToggle
               label="Memory limit enabled"
               value={!(entry.skip_memory_limit ?? false)}
-              disabled={sandboxSaving}
+              disabled={sandboxDisabled}
               onChange={(v) => onSandboxToggle('skip_memory_limit', !v)}
             />
           </div>

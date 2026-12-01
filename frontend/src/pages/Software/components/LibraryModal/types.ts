@@ -93,6 +93,5 @@ export interface LibraryModalProps {
   // the same cache-invalidation callback for every mode, exactly as Games.tsx
   // already did for AddMediaModal's onAdded and ScanModal's onImported.
   onComplete: () => void;
-  mediaPath?: string | null;
   config: LibraryModalConfig;
 }

@@ -9,8 +9,8 @@ import { METADATA_FETCH_DISCLAIMER } from '@/lib/metadataFetch';
 
 // Covers the "Enable metadata fetching" toggle on the Metadata Provider card:
 // turning it on asks for confirmation (Cancel leaves it off), turning it off
-// applies at once, the hint icon shows only while on, and only the owner can
-// change it. apiFetch is mocked at the network boundary, as in the
+// applies at once, the hint icon shows only while on, and only the owner sees
+// the card. apiFetch is mocked at the network boundary, as in the
 // CollectionDetail.*.test.tsx files.
 vi.mock('@/api/client', () => ({
   apiFetch: vi.fn(),
@@ -197,31 +197,22 @@ describe('AdvancedTab, metadata fetching toggle', () => {
     expect((await screen.findAllByText(METADATA_FETCH_DISCLAIMER)).length).toBeGreaterThan(0);
   });
 
-  it('is read-only for a non-owner settings manager', async () => {
-    // The toggle is also disabled before auth resolves (activeUser is null),
-    // so wait for both the settings and the non-owner user to load first.
-    // Settings say "on", so a checked toggle proves the settings query landed.
-    const user = userEvent.setup();
-    const calls = setupApi(settingsManager, {
-      metadata_provider: 'thegamesdb',
-      metadata_fetch_enabled: true,
-    });
+  it('is hidden from a non-owner settings manager, whose other settings are read-only', async () => {
+    // Settings say "on", so a checked box proves the settings query landed.
+    const calls = setupApi(settingsManager, { delete_media_on_removal: true });
     renderTab();
 
-    const toggle = await findToggle();
-    await waitFor(() => expect(toggle).toBeChecked());
+    const removal = await screen.findByRole('checkbox', {
+      name: 'Permanently delete media files when removing from library',
+    });
+    await waitFor(() => expect(removal).toBeChecked());
     await waitFor(() =>
       expect(calls.some((c) => c.url === '/api/v1/auth/refresh' && c.method === 'POST')).toBe(true),
     );
-    expect(screen.getByRole('button', { name: 'About metadata fetching' })).toBeInTheDocument();
-    // Owner-only cards stay hidden for the resolved non-owner user.
-    expect(
-      screen.queryByText(/API key for TheGamesDB metadata enrichment/),
-    ).not.toBeInTheDocument();
 
-    expect(toggle).toBeDisabled();
-    await user.click(toggle);
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-    expect(patchCalls(calls)).toEqual([]);
+    expect(screen.queryByText('Metadata Provider')).not.toBeInTheDocument();
+    expect(removal).toBeDisabled();
+    expect(screen.getByRole('checkbox', { name: /Delete the original file/ })).toBeDisabled();
+    for (const radio of screen.getAllByRole('radio')) expect(radio).toBeDisabled();
   });
 });

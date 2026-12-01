@@ -450,15 +450,14 @@ class TestPathSettingsRefuseAppOwnedPaths:
         assert stored_settings.writes == []
 
 
-_SHARED_READ_KEYS = {"metadata_provider", "metadata_fetch_enabled"}
+_OWNER_VISIBLE_KEYS = {"metadata_provider", "metadata_fetch_enabled", "igdb_access_token_expires_at"}
 
 
 class TestOwnerOnlyKeyVisibility:
-    def test_registry_shares_every_key_but_the_secrets(self):
+    def test_registry_shares_neither_secrets_nor_metadata_settings(self):
         from backend.service.utils.settings import SETTINGS
 
-        secrets = set(_OWNER_ONLY_UPDATES) - _SHARED_READ_KEYS
-        assert {key for key, spec in SETTINGS.items() if not spec.shared_read} == secrets
+        assert {key for key, spec in SETTINGS.items() if not spec.shared_read} == set(_OWNER_ONLY_UPDATES)
 
     @pytest.mark.parametrize("is_owner", [False, True])
     @pytest.mark.parametrize("route", ["", "/library-defaults", "/first-run-status"])
@@ -480,9 +479,7 @@ class TestOwnerOnlyKeyVisibility:
         body = resp.json()
         restricted = {key.lower() for key in _OWNER_ONLY_UPDATES}
         found = {key.lower() for key in body} & restricted
-        expected = set()
-        if route == "":
-            expected = _SHARED_READ_KEYS | ({"igdb_access_token_expires_at"} if is_owner else set())
+        expected = _OWNER_VISIBLE_KEYS if route == "" and is_owner else set()
         assert found == expected
 
 

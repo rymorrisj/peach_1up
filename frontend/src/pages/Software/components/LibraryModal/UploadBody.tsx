@@ -21,13 +21,7 @@ import type {
   ImportFromPathResult,
 } from './types';
 
-export default function UploadBody({
-  open,
-  onClose,
-  onComplete,
-  mediaPath,
-  config,
-}: LibraryModalProps) {
+export default function UploadBody({ open, onClose, onComplete, config }: LibraryModalProps) {
   const { state, dispatch } = useAppContext();
   const [entries, setEntries] = useState<UploadEntry[]>([]);
   const [dragActive, setDragActive] = useState(false);
@@ -722,15 +716,13 @@ export default function UploadBody({
           />
         )}
 
-        <p className="mt-2 text-xs text-neutral-400 dark:text-neutral-500">
-          {mediaPath
-            ? `Tip: uploads are copied through the browser, which can be slow for very large files. For faster imports of large files, place them directly in ${mediaPath} and use Scan instead.`
-            : `Tip: uploads are copied through the browser, which can be slow for very large files. Set a library path in Settings to enable faster imports of large files.`}
-          {supportsBrowseImport &&
-            ` Dragged/dropped or picked files can't offer to delete their source afterward, the ` +
+        {supportsBrowseImport && (
+          <p className="mt-2 text-xs text-neutral-400 dark:text-neutral-500">
+            {`Dragged/dropped or picked files can't offer to delete their source afterward, the ` +
               `browser never exposes a real file path for that input method. Use "Import from a path on ` +
               `this server" above if you want the option to delete the original after import.`}
-        </p>
+          </p>
+        )}
 
         {!multiDisc && !folderMode && showSummary && (
           <p className="mt-3 text-sm text-neutral-600 dark:text-neutral-300">

@@ -1,28 +1,14 @@
 import type { InstallType } from '@/generated/constants';
 
 export interface EmulatorStatus {
-  slug: string;
-  name: string;
   required: boolean;
   available: boolean;
-  path: string | null;
 }
 
-export interface StoragePaths {
-  library_path: string | null;
-  software_path: string | null;
-  media_path: string | null;
-  os_path: string | null;
-  profiles_path: string | null;
-  roms_path: string | null;
-}
-
-export interface FirstRunStatus {
-  first_run_complete: boolean;
-  owner_exists: boolean;
-  emulators: EmulatorStatus[];
-  paths: StoragePaths;
-}
+// Hand written, the route has no response model.
+export type FirstRunStatus =
+  | { first_run_complete: true }
+  | { first_run_complete: false; owner_exists: boolean; emulators: EmulatorStatus[] };
 
 export interface OwnerStatus {
   owner_broken: boolean;

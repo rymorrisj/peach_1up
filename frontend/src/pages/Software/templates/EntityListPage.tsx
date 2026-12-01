@@ -24,12 +24,6 @@ const PLATFORM_OPTIONS = Object.entries(PLATFORM_LABELS).map(([value, label]) =>
   label,
 }));
 
-interface SoftwarePaths {
-  library_path: string | null;
-  software_path: string | null;
-  media_path: string | null;
-}
-
 // Only 'platform' is URL-synced (mirrors Games.tsx's Filters.platform ↔ ?platform= param);
 // profileFilter, tagFilter, and sort are in-memory only, same as Games.tsx.
 interface ListFilters {
@@ -131,7 +125,7 @@ export function EntityListPage<TBundle extends EntityBundleBase>({
   // system-assigned tag is a valid read, only *assignment* of system tags is
   // blocked (backend 403s that, not filtering). Only fetched for domains that
   // opt into the tag filter, same avoid-extra-round-trip pattern as
-  // settingsData/libraryDefaults above.
+  // libraryDefaults below.
   const { data: allTags = [] } = useQuery<TagRead[]>({
     queryKey: ['tags'],
     queryFn: () => apiFetch<TagRead[]>('/api/v1/tags'),
@@ -139,17 +133,8 @@ export function EntityListPage<TBundle extends EntityBundleBase>({
   });
   const tagOptions = [...allTags].sort((a, b) => a.name.localeCompare(b.name));
 
-  // Only fetched for domains that actually render the upload/scan modal,
-  // avoids an extra settings round-trip for domains with neither.
-  const { data: settingsData } = useQuery<{ paths: SoftwarePaths }>({
-    queryKey: ['first-run-status'],
-    queryFn: () => apiFetch('/api/v1/settings/first-run-status'),
-    staleTime: 60_000,
-    enabled: Boolean(config.uploadConfig || config.scanConfig),
-  });
-
   // Only fetched for domains that opt into the delete-media-override flow
-  // (deleteConfig), same avoid-extra-round-trip pattern as settingsData above.
+  // (deleteConfig), avoids an extra round-trip for domains without it.
   const { data: libraryDefaults } = useQuery<{
     delete_media_on_removal: boolean;
     delete_original_on_upload: boolean;
@@ -258,18 +243,6 @@ export function EntityListPage<TBundle extends EntityBundleBase>({
   const hasActiveFilters =
     Boolean(config.filters) &&
     (filters.platform !== '' || filters.profileFilter !== 'all' || filters.tagFilter !== '');
-
-  // MEDIA_PATH and SOFTWARE_PATH are independently configurable backend
-  // settings (see backend/api/routes/settings.py), not one derived from the
-  // other. Game/App uploads always target SOFTWARE_PATH (Games.tsx's
-  // pre-cutover behavior used software_path only, never media_path), while
-  // Media's own uploads target MEDIA_PATH. Picking media_path first
-  // unconditionally would silently redirect Game/App uploads to the wrong
-  // directory whenever both settings are configured to different paths.
-  const resolvedMediaPath =
-    config.domain === 'media'
-      ? (settingsData?.paths?.media_path ?? settingsData?.paths?.software_path ?? null)
-      : (settingsData?.paths?.software_path ?? settingsData?.paths?.media_path ?? null);
 
   return (
     <div className="flex flex-col min-h-full">
@@ -512,7 +485,6 @@ export function EntityListPage<TBundle extends EntityBundleBase>({
           open={addOpen}
           onClose={() => setAddOpen(false)}
           onComplete={invalidate}
-          mediaPath={resolvedMediaPath}
           config={config.uploadConfig}
         />
       )}
@@ -522,7 +494,6 @@ export function EntityListPage<TBundle extends EntityBundleBase>({
           open={scanOpen}
           onClose={() => setScanOpen(false)}
           onComplete={invalidate}
-          mediaPath={resolvedMediaPath}
           config={config.scanConfig}
         />
       )}

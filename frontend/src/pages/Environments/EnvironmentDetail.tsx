@@ -143,7 +143,6 @@ export default function EnvironmentDetail() {
     emulator_slug: '',
     base_image_path: '',
     working_image_path: '',
-    config_path: '',
   });
   const [editSaving, setEditSaving] = useState(false);
   const [editSaveError, setEditSaveError] = useState<string | null>(null);
@@ -193,7 +192,6 @@ export default function EnvironmentDetail() {
       emulator_slug: environment.emulator_slug,
       base_image_path: environment.base_image_path ?? '',
       working_image_path: environment.working_image_path ?? '',
-      config_path: environment.config_path ?? '',
     });
     setEditSaveError(null);
     setTab('overview');
@@ -213,7 +211,6 @@ export default function EnvironmentDetail() {
           emulator_slug: editForm.emulator_slug.trim(),
           base_image_path: editForm.base_image_path.trim() || null,
           working_image_path: editForm.working_image_path.trim() || null,
-          config_path: editForm.config_path.trim() || null,
         }),
       });
       await queryClient.invalidateQueries({ queryKey: ['environments'] });
@@ -454,14 +451,7 @@ export default function EnvironmentDetail() {
                         placeholder="optional"
                       />
                     </EditRow>
-                    <EditRow label="Config path" last>
-                      <input
-                        value={editForm.config_path}
-                        onChange={(e) => setField('config_path', e.target.value)}
-                        style={INPUT}
-                        placeholder="optional"
-                      />
-                    </EditRow>
+                    <ReadRow label="Config path" value={environment.config_path ?? 'None'} last />
                     {editSaveError && (
                       <div
                         className="px-[18px] py-3"

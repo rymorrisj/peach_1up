@@ -146,6 +146,16 @@ describe('EntityListPage', () => {
     });
   });
 
+  it('does not request first-run status, which carries no library paths', async () => {
+    const calls = mockApi([minimalApp()]);
+    renderPage();
+
+    await waitFor(() => {
+      expect(screen.getAllByText('My App').length).toBeGreaterThan(0);
+    });
+    expect(calls.some((c) => c.url.includes('first-run-status'))).toBe(false);
+  });
+
   async function removeMyApp(user: ReturnType<typeof userEvent.setup>) {
     await waitFor(() => {
       expect(screen.getAllByText('My App').length).toBeGreaterThan(0);

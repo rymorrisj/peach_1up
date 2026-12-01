@@ -1,11 +1,12 @@
 import { screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
 import { render } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { AppProvider } from '@/context/AppContext';
 import { ToastProvider } from '@/ui/ToastProvider';
 import EmulatorDetail from '@/pages/Emulators/EmulatorDetail';
-import { apiFetch } from '@/api/client';
+import { apiFetch, ApiError } from '@/api/client';
 import type { components } from '@shared/types';
 
 type CatalogEntry = components['schemas']['CatalogEntryResponse'];
@@ -58,6 +59,55 @@ const KNOWN_ENTRY: CatalogEntry = {
   skip_memory_limit: false,
   known_limitations: [],
 };
+
+describe('EmulatorDetail, sandbox controls', () => {
+  afterEach(() => {
+    vi.resetAllMocks();
+  });
+
+  async function renderAsUser(isOwner: boolean) {
+    const user = { id: 1, is_owner: isOwner, is_admin: true };
+    vi.mocked(apiFetch).mockImplementation((url) => {
+      if (url === '/api/v1/auth/me') return Promise.resolve(user);
+      if (url === '/api/v1/auth/refresh') return Promise.resolve({ user });
+      if (url === '/api/v1/emulator-items') return Promise.resolve([KNOWN_ENTRY]);
+      if (url === '/api/v1/emulator-items/dosbox-x/sandbox')
+        return Promise.reject(new ApiError(403, 'Only the owner can change this.'));
+      if (typeof url === 'string' && url.startsWith('/api/v1/profile-items'))
+        return Promise.resolve({ items: [] });
+      return Promise.resolve([]);
+    });
+    renderAt('dosbox-x');
+    const label = await screen.findByText('CPU limit enabled');
+    await waitFor(() =>
+      expect(apiFetch).toHaveBeenCalledWith('/api/v1/auth/refresh', { method: 'POST' }),
+    );
+    return label.nextElementSibling as HTMLElement;
+  }
+
+  it('reports a failed toggle save to the owner', async () => {
+    const toggle = await renderAsUser(true);
+    await waitFor(() => expect(toggle).toHaveStyle({ cursor: 'pointer' }));
+
+    await userEvent.setup().click(toggle);
+
+    expect((await screen.findAllByText('Only the owner can change this.')).length).toBeGreaterThan(
+      0,
+    );
+  });
+
+  it('does not let a non-owner admin change a toggle', async () => {
+    const toggle = await renderAsUser(false);
+
+    await userEvent.setup().click(toggle);
+
+    expect(toggle).toHaveStyle({ cursor: 'default' });
+    expect(apiFetch).not.toHaveBeenCalledWith(
+      '/api/v1/emulator-items/dosbox-x/sandbox',
+      expect.anything(),
+    );
+  });
+});
 
 // Per dev_docs/v2/09_test_coverage.md-adjacent follow-up: locks in the actual
 // catalog-miss branch (EmulatorDetail.tsx:164, `catalog.length > 0 && !entry`)

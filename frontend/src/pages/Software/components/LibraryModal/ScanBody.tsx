@@ -4,13 +4,7 @@ import LoadingSpinner from '@/components/common/LoadingSpinner';
 import { Button, Modal, Checkbox } from '@/ui';
 import type { LibraryModalProps } from './types';
 
-export default function ScanBody({
-  open,
-  onClose,
-  onComplete,
-  mediaPath,
-  config,
-}: LibraryModalProps) {
+export default function ScanBody({ open, onClose, onComplete, config }: LibraryModalProps) {
   const {
     scanning,
     status,
@@ -122,11 +116,6 @@ export default function ScanBody({
     >
       {!status && !scanning && (
         <div className="space-y-2">
-          <p className="text-xs text-neutral-400 dark:text-neutral-500">
-            {mediaPath
-              ? `Scan only looks for new files inside ${mediaPath}. Files outside this folder won't be found.`
-              : 'Scan only looks for new files inside your configured library path. Set one in Settings before scanning.'}
-          </p>
           <p className="text-xs text-neutral-400 dark:text-neutral-500">
             Multi-disc {config.entityLabelPlural} should be added manually via the{' '}
             <span className="font-medium text-neutral-500 dark:text-neutral-400">Add Media</span>{' '}

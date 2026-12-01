@@ -28,7 +28,6 @@ function mockFirstRunApi() {
         first_run_complete: false,
         owner_exists: true,
         emulators: [],
-        paths: {},
       }) as ReturnType<typeof apiFetch>;
     }
     if (path === '/api/v1/settings/complete-first-run') {

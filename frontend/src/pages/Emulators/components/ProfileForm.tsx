@@ -1,5 +1,6 @@
 import { Button, FormField, Input, Modal, Textarea } from '@/ui';
 import LaunchCommandList from '@/components/LaunchCommandList';
+import { useAppContext } from '@/context/useAppContext';
 import { DGVOODOO2_SUPPORTED_PLATFORMS } from '@/generated/constants';
 import type { EmulatorCatalogSlug } from '@/generated/constants';
 import type {
@@ -38,6 +39,8 @@ export function ProfileForm({
   onSubmit,
   onClose,
 }: ProfileFormProps) {
+  const { activeUser } = useAppContext().state;
+  const isAdmin = activeUser?.is_admin || activeUser?.is_owner;
   const modalTitle = modal?.mode === 'create' ? 'Add Launch Profile' : 'Edit Launch Profile';
 
   return (
@@ -212,7 +215,7 @@ export function ProfileForm({
         />
       </FormField>
 
-      {emulators.find((e) => e.slug === form.emulator_slug)?.container_enabled && (
+      {isAdmin && emulators.find((e) => e.slug === form.emulator_slug)?.container_enabled && (
         <FormField
           label="AppContainer"
           htmlFor="lp-container"

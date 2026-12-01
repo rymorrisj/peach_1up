@@ -64,18 +64,7 @@ describe('FirstRunGuard owner-broken fallback', () => {
   it('renders the OwnerBroken fallback when owner_broken is true', async () => {
     vi.mocked(apiFetch).mockImplementation((path: string) => {
       if (path.includes('first-run-status')) {
-        return Promise.resolve<FirstRunStatus>({
-          first_run_complete: true,
-          owner_exists: true,
-          emulators: [],
-          paths: {
-            library_path: null,
-            media_path: null,
-            os_path: null,
-            profiles_path: null,
-            roms_path: null,
-          },
-        });
+        return Promise.resolve<FirstRunStatus>({ first_run_complete: true });
       }
       if (path.includes('owner-status')) {
         return Promise.resolve<OwnerStatus>({ owner_broken: true });
@@ -93,18 +82,7 @@ describe('FirstRunGuard owner-broken fallback', () => {
   it('renders the normal app when owner is present and not locked', async () => {
     vi.mocked(apiFetch).mockImplementation((path: string) => {
       if (path.includes('first-run-status')) {
-        return Promise.resolve<FirstRunStatus>({
-          first_run_complete: true,
-          owner_exists: true,
-          emulators: [],
-          paths: {
-            library_path: null,
-            media_path: null,
-            os_path: null,
-            profiles_path: null,
-            roms_path: null,
-          },
-        });
+        return Promise.resolve<FirstRunStatus>({ first_run_complete: true });
       }
       if (path.includes('owner-status')) {
         return Promise.resolve<OwnerStatus>({ owner_broken: false });

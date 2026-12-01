@@ -4,8 +4,8 @@ import StepEmulators from '@/pages/FirstRun/StepEmulators';
 import type { EmulatorStatus } from '@/pages/FirstRun/types';
 
 const EMULATORS: EmulatorStatus[] = [
-  { slug: 'dosbox-x', name: 'DOSBox-X', required: true, available: true, path: '/bin/dosbox' },
-  { slug: 'duckstation', name: 'DuckStation', required: true, available: false, path: null },
+  { required: true, available: true },
+  { required: true, available: false },
 ];
 
 function renderStep(

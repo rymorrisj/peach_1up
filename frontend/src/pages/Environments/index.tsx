@@ -136,7 +136,8 @@ export default function Environments() {
   async function handleDelete(environment: Environment) {
     const confirmed = await confirm({
       title: `Delete "${environment.name}"?`,
-      consequence: 'This removes the environment registration. OS images on disk are not deleted.',
+      consequence:
+        'This removes the environment. Its working image is also deleted from disk if it is in the 86Box VM folder and no other environment uses it. The base image is not deleted.',
       destructive: true,
     });
     if (!confirmed) return;
@@ -145,10 +146,11 @@ export default function Environments() {
         `/api/v1/environment-items/${environment.id}/confirm-delete`,
         { method: 'POST' },
       );
-      await apiFetch(
+      const { skipped_file_count } = await apiFetch<{ skipped_file_count: number }>(
         `/api/v1/environment-items/${environment.id}?confirmation_token=${encodeURIComponent(confirmation_token)}`,
         { method: 'DELETE' },
       );
+      if (skipped_file_count > 0) showToast(`Files left in place: ${skipped_file_count}.`, 'info');
       await queryClient.invalidateQueries({ queryKey: ['environments'] });
     } catch (err) {
       showToast(err instanceof ApiError ? err.detail : 'Delete failed.', 'error');

@@ -22,10 +22,10 @@ function EmulatorCard({
   entry: CatalogEntry;
   isRunning: boolean;
   onClick: () => void;
-  onDelete: () => void;
+  onDelete?: () => void;
 }) {
   const platforms = EMULATOR_PLATFORM_MAP[entry.slug] ?? [];
-  const isReady = entry.is_installed && entry.install_path;
+  const isReady = entry.is_installed;
 
   return (
     <div
@@ -196,31 +196,33 @@ function EmulatorCard({
       </div>
 
       {/* Action bar */}
-      <div
-        className="px-[18px] py-2.5 flex gap-2 justify-end items-center"
-        style={{ borderTop: '1px solid rgb(var(--border))' }}
-      >
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            onDelete();
-          }}
-          style={{
-            border: '1px solid rgb(var(--error))',
-            fontFamily: 'var(--font-display)',
-            fontSize: '0.75rem',
-            fontWeight: 500,
-            padding: '5px 10px',
-            borderRadius: 'var(--r-2)',
-            cursor: 'pointer',
-            background: 'transparent',
-            color: 'rgb(var(--error))',
-          }}
+      {onDelete && (
+        <div
+          className="px-[18px] py-2.5 flex gap-2 justify-end items-center"
+          style={{ borderTop: '1px solid rgb(var(--border))' }}
         >
-          Remove
-        </button>
-      </div>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onDelete();
+            }}
+            style={{
+              border: '1px solid rgb(var(--error))',
+              fontFamily: 'var(--font-display)',
+              fontSize: '0.75rem',
+              fontWeight: 500,
+              padding: '5px 10px',
+              borderRadius: 'var(--r-2)',
+              cursor: 'pointer',
+              background: 'transparent',
+              color: 'rgb(var(--error))',
+            }}
+          >
+            Remove
+          </button>
+        </div>
+      )}
     </div>
   );
 }
@@ -230,6 +232,7 @@ export default function Emulators() {
   const queryClient = useQueryClient();
   const { showToast } = useToast();
   const { state } = useAppContext();
+  const isAdmin = state.activeUser?.is_admin || state.activeUser?.is_owner;
 
   const { data: catalog = [], isLoading } = useQuery<CatalogEntry[]>({
     queryKey: ['emulators-catalog'],
@@ -358,7 +361,7 @@ export default function Emulators() {
                 entry={entry}
                 isRunning={runningSlugs.has(entry.slug)}
                 onClick={() => navigate(`/emulators/${entry.slug}`)}
-                onDelete={() => handleDelete(entry)}
+                onDelete={isAdmin ? () => handleDelete(entry) : undefined}
               />
             ))}
           </div>

@@ -116,7 +116,9 @@ export default function EmulatorDetail() {
   const emulatorBios = allBios.filter((b) => b.bios_group === emulatorBiosGroup);
   const platforms = slug ? (EMULATOR_PLATFORM_MAP[slug] ?? []) : [];
   const emulatorProfiles = profiles.filter((p) => p.emulator_slug === slug);
-  const isReady = entry?.is_installed && entry?.install_path;
+  const isReady = entry?.is_installed;
+  const isOwner = !!state.activeUser?.is_owner;
+  const isAdmin = isOwner || !!state.activeUser?.is_admin;
 
   useEffect(() => {
     if (!installStatus) return;
@@ -155,8 +157,11 @@ export default function EmulatorDetail() {
         method: 'PATCH',
         body: JSON.stringify({ [field]: value }),
       });
-      await queryClient.invalidateQueries({ queryKey: ['emulators-catalog'] });
+    } catch (err) {
+      showToast(err instanceof ApiError ? err.detail : 'Sandbox setting was not saved.', 'error');
     } finally {
+      // Refetched on failure too, so the toggle shows the stored value.
+      await queryClient.invalidateQueries({ queryKey: ['emulators-catalog'] });
       setSandboxSaving(false);
     }
   }
@@ -331,18 +336,20 @@ export default function EmulatorDetail() {
             {isForceClosing ? 'Closing…' : 'Force Close'}
           </button>
         )}
-        <button
-          type="button"
-          onClick={handleDelete}
-          style={{
-            ...BTN,
-            background: 'transparent',
-            border: '1px solid rgb(var(--error))',
-            color: 'rgb(var(--error))',
-          }}
-        >
-          Remove
-        </button>
+        {isAdmin && (
+          <button
+            type="button"
+            onClick={handleDelete}
+            style={{
+              ...BTN,
+              background: 'transparent',
+              border: '1px solid rgb(var(--error))',
+              color: 'rgb(var(--error))',
+            }}
+          >
+            Remove
+          </button>
+        )}
       </TopBar>
 
       <div className="p-6">
@@ -452,7 +459,7 @@ export default function EmulatorDetail() {
             isReady={isReady}
             emulatorProfilesCount={emulatorProfiles.length}
             emulatorBios={emulatorBios}
-            sandboxSaving={sandboxSaving}
+            sandboxDisabled={sandboxSaving || !isOwner}
             onSandboxToggle={handleSandboxToggle}
             onShowLimitations={() => setTab('limits')}
             isInstalling={isInstalling}

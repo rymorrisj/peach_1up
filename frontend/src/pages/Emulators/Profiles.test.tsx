@@ -167,6 +167,39 @@ describe('Profiles (Emulators sibling tab), CRUD via modal', () => {
     expect(screen.getByTestId('location-probe')).toHaveTextContent('/emulators/profiles');
   });
 
+  it.each([
+    { is_admin: true, dropdowns: 1 },
+    { is_admin: false, dropdowns: 0 },
+  ])(
+    'offers the AppContainer override to admins only (is_admin: $is_admin)',
+    async ({ is_admin, dropdowns }) => {
+      const activeUser = { id: 1, is_admin, is_owner: false };
+      vi.mocked(apiFetch).mockImplementation((url) => {
+        if (url === '/api/v1/auth/me') return Promise.resolve(activeUser);
+        if (url === '/api/v1/auth/refresh') return Promise.resolve({ user: activeUser });
+        if (url === '/api/v1/emulator-items') {
+          return Promise.resolve([{ ...EMULATORS[0], container_enabled: true }]);
+        }
+        if (typeof url === 'string' && url.includes('/api/v1/profile-items')) {
+          return Promise.resolve({ items: [PROFILE_ONE], total: 1, limit: 50, offset: 0 });
+        }
+        return Promise.resolve([]);
+      });
+      const user = userEvent.setup();
+      renderPage();
+      await waitFor(() =>
+        expect(apiFetch).toHaveBeenCalledWith('/api/v1/auth/refresh', { method: 'POST' }),
+      );
+
+      await user.click(await screen.findByRole('button', { name: 'Edit' }));
+      await screen.findByRole('dialog');
+
+      await waitFor(() =>
+        expect(screen.queryAllByLabelText(/^AppContainer/)).toHaveLength(dropdowns),
+      );
+    },
+  );
+
   it('does not render a Delete action for a bundled/default profile', async () => {
     mockApi();
     renderPage();

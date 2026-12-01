@@ -88,9 +88,8 @@ function MetadataProviderSection() {
 
   const activeProvider = (settings?.metadata_provider as string | undefined) ?? 'thegamesdb';
   const fetchEnabled = isMetadataFetchEnabled(settings);
-  // Owner-write only on the server; a can_manage_settings sub-account sees
-  // the state but cannot change it.
-  const isOwner = !!appState.activeUser?.is_owner;
+
+  if (!appState.activeUser?.is_owner) return null;
 
   async function saveFetchEnabled(next: boolean) {
     setFetchSaving(true);
@@ -148,7 +147,7 @@ function MetadataProviderSection() {
             id="metadata-fetch-enabled"
             checked={fetchEnabled}
             onCheckedChange={handleFetchToggle}
-            disabled={!isOwner || fetchSaving}
+            disabled={fetchSaving}
             label="Enable metadata fetching"
           />
           {fetchEnabled && <MetadataFetchHint />}
@@ -541,6 +540,7 @@ const RETENTION_OPTIONS: { value: 'never' | '1_week' | '1_month' | '6_months'; l
 ];
 
 function LaunchHistoryRetentionSection() {
+  const { state: appState } = useAppContext();
   const queryClient = useQueryClient();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -577,7 +577,11 @@ function LaunchHistoryRetentionSection() {
           How long launch session history is kept. Older records are deleted automatically. "Keep
           forever" preserves everything. This runs in the background and does not affect launches.
         </p>
-        <RadioGroup value={active} onValueChange={handleSelect} disabled={saving}>
+        <RadioGroup
+          value={active}
+          onValueChange={handleSelect}
+          disabled={!appState.activeUser?.is_owner || saving}
+        >
           {RETENTION_OPTIONS.map((opt) => (
             <Radio key={opt.value} value={opt.value} label={opt.label} />
           ))}
@@ -593,6 +597,7 @@ function LaunchHistoryRetentionSection() {
 }
 
 function DeleteOriginalOnUploadSection() {
+  const { state: appState } = useAppContext();
   const queryClient = useQueryClient();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -627,7 +632,7 @@ function DeleteOriginalOnUploadSection() {
         <Checkbox
           checked={enabled}
           onCheckedChange={handleToggle}
-          disabled={saving}
+          disabled={!appState.activeUser?.is_owner || saving}
           label='Delete the original file/folder after importing via "Browse Server Files…"'
         />
         <p className="text-sm text-neutral-600 dark:text-neutral-400">
@@ -647,6 +652,7 @@ function DeleteOriginalOnUploadSection() {
 }
 
 function DeleteMediaOnRemovalSection() {
+  const { state: appState } = useAppContext();
   const queryClient = useQueryClient();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -681,7 +687,7 @@ function DeleteMediaOnRemovalSection() {
         <Checkbox
           checked={enabled}
           onCheckedChange={handleToggle}
-          disabled={saving}
+          disabled={!appState.activeUser?.is_owner || saving}
           label="Permanently delete media files when removing from library"
         />
         <p className="text-sm text-neutral-600 dark:text-neutral-400">

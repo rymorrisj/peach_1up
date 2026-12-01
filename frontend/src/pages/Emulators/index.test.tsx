@@ -113,6 +113,38 @@ describe('Emulators page', () => {
     });
   });
 
+  it('shows an installed emulator as Ready when its path is withheld', async () => {
+    vi.mocked(apiFetch).mockImplementation((url) => {
+      if (typeof url === 'string' && url.includes('/api/v1/emulator-items')) {
+        return Promise.resolve([{ ...DOSBOX_ENTRY, install_path: null }]);
+      }
+      return Promise.resolve([]);
+    });
+    renderPage();
+    expect(await screen.findByText('Ready')).toBeInTheDocument();
+  });
+
+  it.each([
+    { is_admin: true, buttons: 1 },
+    { is_admin: false, buttons: 0 },
+  ])('shows Remove to admins only (is_admin: $is_admin)', async ({ is_admin, buttons }) => {
+    const user = { id: 1, is_admin, is_owner: false };
+    vi.mocked(apiFetch).mockImplementation((url) => {
+      if (url === '/api/v1/auth/me') return Promise.resolve(user);
+      if (url === '/api/v1/auth/refresh') return Promise.resolve({ user });
+      if (url === '/api/v1/emulator-items') return Promise.resolve([DOSBOX_ENTRY]);
+      return Promise.resolve([]);
+    });
+    renderPage();
+    await screen.findByText('DOSBox-X');
+    await waitFor(() =>
+      expect(apiFetch).toHaveBeenCalledWith('/api/v1/auth/refresh', { method: 'POST' }),
+    );
+    await waitFor(() =>
+      expect(screen.queryAllByRole('button', { name: 'Remove' })).toHaveLength(buttons),
+    );
+  });
+
   it('shows how many emulators are ready', async () => {
     vi.mocked(apiFetch).mockImplementation((url) => {
       if (typeof url === 'string' && url.includes('/api/v1/emulator-items')) {
