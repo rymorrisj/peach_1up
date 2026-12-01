@@ -428,3 +428,76 @@ class TestRegistrationFailureKillsProcessAndReleasesReservation:
         # the same (emulator_slug, user_id) pair must succeed, not hit 409.
         result = _run(launch_collection(item.id, None, mem_session))
         assert result.history_id is not None
+
+
+# ---------------------------------------------------------------------------
+# 7. Environment launches take the emulator binary from the installed
+#    emulator registry, with the same "not installed" 422 as a game launch.
+# ---------------------------------------------------------------------------
+
+
+def _patch_install_path(monkeypatch, install_path):
+    import backend.service.utils.emulator_catalog as catalog_mod
+
+    monkeypatch.setattr(catalog_mod, "get_install_path", lambda slug: install_path)
+
+
+def _make_dos_environment(db):
+    profile = _make_profile(db, name="Dos", emulator_slug="dosbox-x", user_item_id=1, platform="dos")
+    return profile, _make_environment(db, profile=profile, platform="dos")
+
+
+class TestEnvironmentEmulatorPath:
+    def test_dos_environment_launch_uses_installed_emulator_path(self, mem_session, monkeypatch, tmp_path):
+        import backend.service.utils.backend_router as router_mod
+        from backend.service.launch.coordinator import launch_environment
+
+        binary = tmp_path / "dosbox-x.exe"
+        binary.write_bytes(b"")
+        _patch_install_path(monkeypatch, binary)
+        calls = []
+
+        def fake_dispatch(spec):
+            calls.append(spec)
+            return (_make_proc(poll_return=None), _make_job())
+
+        monkeypatch.setattr(router_mod, "dispatch", fake_dispatch)
+        _, environment = _make_dos_environment(mem_session)
+
+        _run(launch_environment(environment, None, mem_session))
+
+        assert [spec.executable_path for spec in calls] == [str(binary)]
+
+    def test_dos_environment_not_installed_matches_game_422(self, mem_session, monkeypatch):
+        from types import SimpleNamespace
+
+        import backend.service.utils.backend_router as router_mod
+        from backend.service.launch import coordinator
+
+        _patch_install_path(monkeypatch, None)
+        dispatch = MagicMock()
+        monkeypatch.setattr(router_mod, "dispatch", dispatch)
+        profile, environment = _make_dos_environment(mem_session)
+
+        with pytest.raises(HTTPException) as environment_error:
+            _run(coordinator.launch_environment(environment, None, mem_session))
+        with pytest.raises(HTTPException) as game_error:
+            coordinator._build_spec_for_entity(SimpleNamespace(platform="dos"), profile, None, None, "game.exe")
+
+        assert environment_error.value.status_code == game_error.value.status_code == 422
+        assert environment_error.value.detail == game_error.value.detail
+        dispatch.assert_not_called()
+
+    @pytest.mark.parametrize("provisioned_path", [None, "/provisioned/86Box.exe"])
+    def test_86box_environment_spec_is_unchanged(self, mem_session, monkeypatch, provisioned_path):
+        from backend.service.launch.coordinator import _build_spec_for_environment
+
+        # Not installed: 86Box must neither consult the registry nor raise here.
+        _patch_install_path(monkeypatch, None)
+        profile = _make_profile(mem_session, name="Box", emulator_slug="86box", user_item_id=1, platform="win98")
+        environment = _make_environment(mem_session, profile=profile, platform="win98")
+
+        spec = _build_spec_for_environment(environment, profile, resolved_install_path=provisioned_path)
+
+        assert spec.slug == "86box"
+        assert spec.executable_path == provisioned_path

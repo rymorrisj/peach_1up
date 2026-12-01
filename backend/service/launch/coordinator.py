@@ -218,6 +218,29 @@ def _require_known_platform(entity: "LaunchableEntity") -> None:
         )
 
 
+def _resolve_emulator_path(slug: str, platform: str, resolved_install_path: str | None) -> str | None:
+    """The installed emulator binary for *slug*, or a 422 when it is not installed."""
+    from backend.constants_generated import BackendSlug
+    from backend.constants import platform_to_enum
+    from backend.service.utils.backend_router import get_executable_path
+
+    platform_enum = platform_to_enum(platform)
+
+    # box86 and xemu resolve their own binary paths internally.
+    executable_path: str | None = None
+    if slug not in (BackendSlug.BOX86.value, BackendSlug.XEMU.value):
+        path = get_executable_path(platform_enum, slug)
+        if not path:
+            raise HTTPException(
+                status_code=422,
+                detail=(f"The emulator for platform '{platform}' is not installed. Install it via the Emulators page."),
+            )
+        executable_path = path
+    elif resolved_install_path:
+        executable_path = resolved_install_path
+    return executable_path
+
+
 def _build_spec_for_entity(
     entity: "LaunchableEntity",
     profile: ProfileItem,
@@ -234,28 +257,8 @@ def _build_spec_for_entity(
     (via _ensure_environment_provisioned), so box86.launch can reuse the binary
     and ROM paths already resolved instead of re-resolving them from scratch.
     """
-    from backend.constants_generated import BackendSlug
-    from backend.constants import platform_to_enum
-    from backend.service.utils.backend_router import get_executable_path
-
     slug = _backend_slug_for_platform(entity.platform)
-    platform_enum = platform_to_enum(entity.platform)
-
-    # box86 and xemu resolve their own binary paths internally.
-    executable_path: str | None = None
-    if slug not in (BackendSlug.BOX86.value, BackendSlug.XEMU.value):
-        path = get_executable_path(platform_enum, slug)
-        if not path:
-            raise HTTPException(
-                status_code=422,
-                detail=(
-                    f"The emulator for platform '{entity.platform}' is not installed. "
-                    "Install it via the Emulators page."
-                ),
-            )
-        executable_path = path
-    elif resolved_install_path:
-        executable_path = resolved_install_path
+    executable_path = _resolve_emulator_path(slug, entity.platform, resolved_install_path)
 
     drive_id: int | None = None
     drive_image_path: Path | None = None
@@ -377,7 +380,7 @@ def _build_spec_for_environment(
         platform=environment.platform,
         emulator_slug=profile.emulator_slug,
         media_path=None,
-        executable_path=resolved_install_path,
+        executable_path=_resolve_emulator_path(slug, environment.platform, resolved_install_path),
         enable_networking=bool(profile.enable_networking),
         enable_dgvoodoo2=bool(profile.enable_dgvoodoo2),
         profile_item_id=profile.id,
