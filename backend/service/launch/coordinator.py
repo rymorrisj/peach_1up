@@ -21,7 +21,7 @@ from backend.service.launch.history import write_session_ends
 from backend.service.launch.launch_spec import LaunchSpec
 from backend.service.launch.monitor import register_short_lived_check
 from backend.service.utils.platform_defaults import PROVISIONABLE_PLATFORMS, evaluate_launch_readiness
-from backend.service.utils.emulator_catalog import resolve_container_enabled
+from backend.service.utils.emulator_catalog import SandboxConfigUnavailable, resolve_container_enabled
 from backend.service.utils.file_types import resolve_media_file_from_directory
 from backend.service.utils.fat.directory import _to_83_str
 from backend.service.utils.detection.xbox_image import XboxDvdRipDetected
@@ -57,7 +57,6 @@ _INLINE_CRASH_CHECK_INTERVAL = 0.1
 # Backends with no complete AppContainer config yet: a launch resolved as sandboxed is refused.
 _NO_SANDBOX_CONFIG: dict[str, str] = {
     "86box": "The 86Box sandbox grants are incomplete",
-    "rpcs3": "The RPCS3 sandbox config is not available yet",
 }
 
 
@@ -507,7 +506,8 @@ async def launch(spec: LaunchSpec, db: Session) -> LaunchResult:
             history.ended_at = datetime.now(timezone.utc)
             history.exit_code = -1
             db.commit()
-            raise HTTPException(status_code=500, detail=f"Launch failed: {exc}")
+            status = 422 if isinstance(exc, SandboxConfigUnavailable) else 500
+            raise HTTPException(status_code=status, detail=f"Launch failed: {exc}")
 
         proc = result[0] if isinstance(result, tuple) else result
         _finalize_launch(

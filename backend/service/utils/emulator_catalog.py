@@ -386,6 +386,10 @@ def resolve_container_enabled(slug: str, override: bool | None) -> bool:
     return override if override is not None else get_container_enabled(slug)
 
 
+class SandboxConfigUnavailable(RuntimeError):
+    """A launch resolved as sandboxed has no buildable SandboxConfig. The coordinator refuses it with a 422."""
+
+
 def build_media_broker_config(
     slug: str,
     exe_path: str,
@@ -397,7 +401,7 @@ def build_media_broker_config(
 
     Shared by backends whose only per-launch broker requirement is exposing
     the read-only media file and its parent directory to the AppContainer
-    (console.py, flycast.py). Backends with different broker-file needs
+    (console.py, flycast.py, rpcs3.py for files). Backends with different broker-file needs
     (86box.py, xemu.py, dosbox.py) build their own SandboxConfig and do not
     use this helper. Returns None when container_enabled is false.
     """

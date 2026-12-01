@@ -24,6 +24,7 @@ installer on the next launch attempt, with no coordinator changes needed.
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import threading
@@ -34,6 +35,9 @@ from typing import TYPE_CHECKING, Tuple
 from backend.core.logger import get_logger
 from backend.service.utils.detection import MediaTarget, resolve_ps3_target
 from backend.service.utils.emulator_catalog import (
+    SandboxConfigUnavailable,
+    build_media_broker_config,
+    get_container_config,
     get_emulator,
     get_install_path,
     resolve_container_enabled,
@@ -42,7 +46,7 @@ from backend.service.utils.file_types import supported_extensions_for_platform
 from backend.service.utils.ini_writer import set_ini_key
 from backend.service.utils.path_utils import resolve_under
 from backend.service.utils.host_os.windows.process.launcher import launch_under_job_object
-from wincage import SandboxProcess, WindowsJobObject
+from wincage import BrokerFile, SandboxConfig, SandboxError, SandboxProcess, WindowsJobObject
 
 logger = get_logger(__name__)
 
@@ -267,6 +271,32 @@ def _wait_for_stable_and_terminate(proc: SandboxProcess, game_dir: Path, eboot: 
     _write_installed_state(spec, True, reraise=True)
 
 
+def _sandbox_config(
+    spec: "LaunchSpec", install_path: Path, media: Path | None, container_enabled: bool
+) -> SandboxConfig | None:
+    """Build the AppContainer config for one launch, or None when the resolved flag is off.
+
+    *media* is what RPCS3 reads outside install_dir. A .iso or .pkg file gets read on the
+    file and its parent. A disc folder gets read on the folder only: never its parent, which
+    would expose sibling games, and no inherit entry, since a directory handle cannot be
+    opened (see xenia.py). None (an installed title or a bare boot) adds nothing, install_dir
+    covers it. Never returns None while sandboxed: any failure raises SandboxConfigUnavailable.
+    """
+    if not container_enabled:
+        return None
+    try:
+        if media is not None and not (os.access(media, os.R_OK) and (media.is_file() or media.is_dir())):
+            raise FileNotFoundError(f"'{media}' is missing, unreadable, or not a file or folder")
+        if media is not None and media.is_file():
+            return build_media_broker_config("rpcs3", str(install_path), media, spec.user_item_id, True)
+        config = get_container_config("rpcs3", str(install_path), user_item_id=spec.user_item_id)
+        if media is not None:
+            config.broker_files.append(BrokerFile(path=str(media), access="r", mode="grant"))
+        return config
+    except (OSError, ValueError, RuntimeError, SandboxError) as exc:
+        raise SandboxConfigUnavailable(f"The RPCS3 sandbox config could not be built: {exc}") from exc
+
+
 def _start_pkg_install(
     spec: "LaunchSpec",
     install_path: Path,
@@ -275,6 +305,8 @@ def _start_pkg_install(
     game_dir: Path,
     eboot: Path,
 ) -> Tuple[SandboxProcess, WindowsJobObject]:
+    container_enabled = resolve_container_enabled("rpcs3", spec.container_enabled)
+    sandbox_config = _sandbox_config(spec, install_path, pkg_path, container_enabled)
     # Suppress the post-install completion popup (infoBoxEnabledInstallPKG) --
     # confirmed via the RPCS3 binary and GuiConfigs/CurrentSettings.ini that
     # this key exists and defaults to on. The background poll thread below is
@@ -292,8 +324,8 @@ def _start_pkg_install(
         job_name_prefix=job_name_prefix,
         slug="rpcs3",
         cwd=str(install_dir),
-        container_enabled=resolve_container_enabled("rpcs3", spec.container_enabled),
-        sandbox_config=None,
+        container_enabled=container_enabled,
+        sandbox_config=sandbox_config,
     )
     proc = result[0]
     threading.Thread(
@@ -324,6 +356,7 @@ def launch(spec: "LaunchSpec") -> Tuple[SandboxProcess, WindowsJobObject]:
             or a directory has no bootable EBOOT.BIN.
         ValueError: If the media extension is unsupported, or a .pkg's title
             ID cannot be determined.
+        SandboxConfigUnavailable: If sandboxed and no config can be built (a 422).
         RuntimeError: If process launch fails.
     """
     entry = get_emulator("rpcs3")
@@ -343,6 +376,7 @@ def launch(spec: "LaunchSpec") -> Tuple[SandboxProcess, WindowsJobObject]:
     _check_firmware_installed(install_dir)
 
     target_path: Path | None = None
+    media_grant: Path | None = None  # stays None for an installed title, already under install_dir
     if spec.media_path is not None:
         media_path = spec.media_path
         if not media_path.exists():
@@ -359,7 +393,7 @@ def launch(spec: "LaunchSpec") -> Tuple[SandboxProcess, WindowsJobObject]:
                     f"No bootable PS3 title found in '{media_path}' "
                     "(expected USRDIR/EBOOT.BIN, optionally under PS3_GAME/)."
                 )
-            target_path = ps3_target.launch_path
+            media_grant = target_path = ps3_target.launch_path
         elif media_path.suffix.lower() == ".pkg":
             title_id = _title_id_from_rap(media_path) or _title_id_from_pkg_header(media_path)
             license_files = _find_license_files(media_path)
@@ -391,7 +425,7 @@ def launch(spec: "LaunchSpec") -> Tuple[SandboxProcess, WindowsJobObject]:
                     f"Unsupported media format '{media_path.suffix}'. "
                     f"{display_name} supports: {', '.join(sorted(supported_formats))}"
                 )
-            target_path = media_path
+            media_grant = target_path = media_path
 
     args = [str(target_path)] if target_path is not None else []
     job_name_prefix = f"Peach1UP_rpcs3_{target_path.stem if target_path else 'noboot'}"
@@ -407,5 +441,5 @@ def launch(spec: "LaunchSpec") -> Tuple[SandboxProcess, WindowsJobObject]:
         slug="rpcs3",
         cwd=str(install_dir),
         container_enabled=container_enabled,
-        sandbox_config=None,
+        sandbox_config=_sandbox_config(spec, install_path, media_grant, container_enabled),
     )

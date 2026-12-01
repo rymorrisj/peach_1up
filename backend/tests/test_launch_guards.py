@@ -568,8 +568,9 @@ class TestMissingEnvironmentFiles:
 
 
 # ---------------------------------------------------------------------------
-# 9. 86Box and RPCS3 have no complete sandbox config: a launch resolved as
-#    sandboxed is a 422 before anything is dispatched, resolved off launches.
+# 9. 86Box has no complete sandbox config: a launch resolved as sandboxed is
+#    a 422 before anything is dispatched, resolved off launches. RPCS3 builds
+#    its own config and always dispatches; a config it cannot build is a 422.
 # ---------------------------------------------------------------------------
 
 
@@ -591,9 +592,6 @@ class TestNoSandboxConfig:
         "slug,platform,media,override,expected",
         [
             ("86box", "win98", "game.iso", True, "86Box sandbox grants are incomplete"),
-            ("rpcs3", "ps3", "game.iso", None, "RPCS3 sandbox config is not available yet"),
-            ("rpcs3", "ps3", "game.pkg", None, "RPCS3 sandbox config is not available yet"),
-            ("rpcs3", "ps3", "game.pkg", True, "RPCS3 sandbox config is not available yet"),
         ],
     )
     def test_resolved_on_is_422_and_dispatches_nothing(
@@ -628,9 +626,11 @@ class TestNoSandboxConfig:
             ("86box", "win98", "game.iso", False, {}),
             ("rpcs3", "ps3", "game.pkg", False, {}),
             ("rpcs3", "ps3", "game.iso", None, {"sandbox_rpcs3_container_enabled": False}),
+            ("rpcs3", "ps3", "game.iso", None, {}),
+            ("rpcs3", "ps3", "game.pkg", True, {}),
         ],
     )
-    def test_resolved_off_still_dispatches(
+    def test_resolved_off_or_rpcs3_still_dispatches(
         self, mem_session, monkeypatch, tmp_path, slug, platform, media, override, rows
     ):
         dispatch = MagicMock(return_value=(_make_proc(), _make_job()))
@@ -648,3 +648,24 @@ class TestNoSandboxConfig:
         )
 
         dispatch.assert_called_once()
+
+    def test_rpcs3_config_the_backend_cannot_build_is_422(self, mem_session, monkeypatch, tmp_path):
+        from backend.service.utils.emulator_catalog import SandboxConfigUnavailable
+
+        dispatch = MagicMock(side_effect=SandboxConfigUnavailable("The RPCS3 sandbox config could not be built"))
+
+        with pytest.raises(HTTPException) as caught:
+            _launch_unconfigured(
+                mem_session,
+                monkeypatch,
+                tmp_path,
+                dispatch,
+                slug="rpcs3",
+                platform="ps3",
+                media="game.iso",
+                override=True,
+                rows={},
+            )
+
+        assert caught.value.status_code == 422
+        assert "RPCS3 sandbox config could not be built" in caught.value.detail

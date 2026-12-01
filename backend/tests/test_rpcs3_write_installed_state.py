@@ -11,6 +11,8 @@ _write_installed_state resolves it through a deferred import at call time, so
 patching the module attribute before each call is enough.
 """
 
+from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -196,25 +198,107 @@ class TestFailureHandlingReraiseSplit:
 
 
 # ---------------------------------------------------------------------------
-# The .pkg installer hands the launcher the resolved sandbox flag. With no
-# config built, the launcher refuses True and runs False under the Job Object.
+# AppContainer config: built per media shape for boot and .pkg install alike,
+# handed to the launcher only when resolved on, refused before any spawn when
+# it cannot be built.
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("override", [True, False])
-def test_pkg_install_passes_the_resolved_flag_to_the_launcher(monkeypatch, tmp_path, override):
+class _Stop(Exception):
+    """Raised by the fake launcher: stops a launch before any process or install thread."""
+
+
+@pytest.fixture
+def sandbox_env(monkeypatch, tmp_path):
     import backend.service.backends.rpcs3 as rpcs3_mod
+    from backend.service.utils import emulator_catalog
+    from wincage import BrokerFile, SandboxConfig
 
-    launcher = MagicMock(side_effect=RuntimeError("stop before the install thread starts"))
-    monkeypatch.setattr(rpcs3_mod, "launch_under_job_object", launcher)
+    exe = tmp_path / "emulators" / "rpcs3" / "rpcs3.exe"
+    exe.parent.mkdir(parents=True)
+    exe.touch()
+    lib = tmp_path / "library"
+    lib.mkdir()
+    env = SimpleNamespace(rpcs3=rpcs3_mod, launcher=MagicMock(side_effect=_Stop), exe=exe, lib=lib, config_error=None)
+
+    def _base_config(slug, exe_path, user_item_id=None):
+        if env.config_error is not None:
+            raise env.config_error
+        config = SandboxConfig(moniker="Peach1UP.rpcs3.shared", exe_path=exe_path)
+        config.broker_files.append(BrokerFile(path="install_dir", access="rw", mode="grant"))
+        return config
+
+    for module in (rpcs3_mod, emulator_catalog):
+        monkeypatch.setattr(module, "get_container_config", _base_config)
+    monkeypatch.setattr(rpcs3_mod, "launch_under_job_object", env.launcher)
     monkeypatch.setattr(rpcs3_mod, "set_ini_key", lambda *args: None)
-    spec = _make_spec(container_enabled=override)
-    game_dir = tmp_path / "NPUB30724"
+    monkeypatch.setattr(rpcs3_mod, "get_install_path", lambda slug: exe)
+    monkeypatch.setattr(rpcs3_mod, "_check_firmware_installed", lambda install_dir: None)
+    return env
 
-    with pytest.raises(RuntimeError):
-        rpcs3_mod._start_pkg_install(
-            spec, tmp_path / "rpcs3.exe", tmp_path, tmp_path / "game.pkg", game_dir, game_dir / "EBOOT.BIN"
+
+def _run_launch(env, media, pkg_install, override):
+    spec = _make_spec(container_enabled=override, media_path=media)
+    if pkg_install:
+        game_dir = env.exe.parent / "dev_hdd0" / "game" / "NPUB30724"
+        return env.rpcs3._start_pkg_install(spec, env.exe, env.exe.parent, media, game_dir, game_dir / "EBOOT.BIN")
+    return env.rpcs3.launch(spec)
+
+
+@pytest.mark.parametrize(
+    "name,make_dir,expected",
+    [
+        ("game.iso", False, [("{lib}", "r", "grant"), ("{media}", "r", "inherit")]),
+        ("BLUS30001", True, [("{media}", "r", "grant")]),
+        (None, False, []),
+        ("game.pkg", False, [("{lib}", "r", "grant"), ("{media}", "r", "inherit")]),
+    ],
+    ids=["iso", "disc_folder", "installed_pkg", "pkg_install"],
+)
+def test_config_grants_per_media_shape(sandbox_env, name, make_dir, expected):
+    media = sandbox_env.lib / name if name else None
+    if media is not None:
+        media.mkdir() if make_dir else media.touch()
+
+    config = sandbox_env.rpcs3._sandbox_config(_make_spec(), sandbox_env.exe, media, True)
+
+    grants = [(b.path, b.access, b.mode) for b in config.broker_files]
+    filled = [(p.format(lib=sandbox_env.lib, media=media), a, m) for p, a, m in expected]
+    assert grants == [("install_dir", "rw", "grant")] + filled
+    assert not any(m == "inherit" and Path(p).is_dir() for p, _, m in grants)
+    if make_dir:
+        assert str(sandbox_env.lib) not in [p for p, _, _ in grants]
+
+
+@pytest.mark.parametrize(
+    "pkg_install,config_breaks", [(True, False), (True, True), (False, True)], ids=["pkg_missing", "pkg", "boot"]
+)
+def test_unbuildable_config_refuses_before_spawn(sandbox_env, pkg_install, config_breaks):
+    from backend.service.utils.emulator_catalog import SandboxConfigUnavailable
+    from wincage import SandboxError, SandboxStage
+
+    media = sandbox_env.lib / ("game.pkg" if pkg_install else "game.iso")
+    if config_breaks:
+        media.touch()
+        sandbox_env.config_error = SandboxError(
+            message="Cannot resolve path_key", stage=SandboxStage.CONFIG_VALIDATION, suggestions=[]
         )
 
-    assert launcher.call_args.kwargs["container_enabled"] is override
-    assert launcher.call_args.kwargs["sandbox_config"] is None
+    with pytest.raises(SandboxConfigUnavailable):
+        _run_launch(sandbox_env, media, pkg_install, True)
+
+    sandbox_env.launcher.assert_not_called()
+
+
+@pytest.mark.parametrize("override", [True, False])
+@pytest.mark.parametrize("pkg_install", [True, False], ids=["pkg_install", "boot"])
+def test_launcher_gets_a_config_only_when_resolved_on(sandbox_env, pkg_install, override):
+    media = sandbox_env.lib / ("game.pkg" if pkg_install else "game.iso")
+    media.touch()
+
+    with pytest.raises(_Stop):
+        _run_launch(sandbox_env, media, pkg_install, override)
+
+    kwargs = sandbox_env.launcher.call_args.kwargs
+    assert kwargs["container_enabled"] is override
+    assert (kwargs["sandbox_config"] is not None) is override
