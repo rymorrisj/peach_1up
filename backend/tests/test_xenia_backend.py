@@ -2,8 +2,8 @@
 guards and _warn_if_risky_gpu.
 
 xenia.py has no config-preparation step to test the way box86 does
-(test_prepare_config.py): its content/cache directories are resolved
-generically for every slug by resolve_derived_path() in emulator_paths.py.
+(test_prepare_config.py): its content/cache directories sit under install_dir
+and are covered by the install_dir broker grant.
 
 What launch() does own is failing loudly first. Every guard below (missing
 executable, missing media, nonexistent media, unsupported extension, an

@@ -30,11 +30,6 @@ path_key = "hdd_image"
 access = "rw"
 mode = "inherit"
 
-[[container_broker_files]]
-path_key = "appdata_xemu"
-access = "rw"
-mode = "grant"
-
 [[dependencies]]
 name = "xbox-bios"
 acquire_method = "user_supplied"

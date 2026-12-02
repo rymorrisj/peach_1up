@@ -35,11 +35,6 @@ mode = "grant"
 # it aborted the launch at the DACL_GRANT stage until someone made the folder
 # by hand, after which it silently granted an empty directory nothing writes to.
 
-[[container_broker_files]]
-path_key = "bios_dir"
-access = "r"
-mode = "grant"
-
 [[dependencies]]
 name = "dreamcast-bios"
 acquire_method = "user_supplied"

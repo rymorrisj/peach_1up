@@ -331,7 +331,7 @@ class TestValidateInstallDirWriteAccess:
 
     def test_install_dir_read_only_with_rw_grant_at_different_path_still_raises(self):
         """An rw+grant entry that resolves to a DIFFERENT derived directory
-        (e.g. saves_dir, not the same physical path as install_dir) must not
+        (e.g. nvram, not the same physical path as install_dir) must not
         satisfy the requirement, path identity is checked, not just that some
         rw+grant entry exists somewhere in the list."""
         with pytest.raises(ValidationError, match="needs write access"):
@@ -341,7 +341,7 @@ class TestValidateInstallDirWriteAccess:
                     portable_sentinel=".installed",
                     container_broker_files=[
                         {"path_key": "install_dir", "access": "r"},
-                        {"path_key": "saves_dir", "access": "rw", "mode": "grant"},
+                        {"path_key": "nvram", "access": "rw", "mode": "grant"},
                     ],
                 )
             )

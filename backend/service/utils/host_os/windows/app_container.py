@@ -9,9 +9,6 @@ handles AppContainer creation and resource brokering at the Win32 level.
 
 from __future__ import annotations
 
-import os
-from pathlib import Path
-
 import wincage
 from backend.core.logger import get_logger
 from backend.service.utils.emulator_catalog import (
@@ -48,12 +45,12 @@ def _resolve_path_key(path_key: str, slug: str) -> str:
     """Resolve a path_key to an absolute path string.
 
     Resolution order:
-    1. Derived path map keyed by descriptive name (install_dir, saves_dir,
+    1. Derived path map keyed by descriptive name (install_dir, nvram,
        etc.). Checked first because this vocabulary is descriptor-controlled
        (fixed by the schema, not by user-editable settings), so it must win
        over a same-named settings row rather than be silently shadowed by
-       one. A settings key happening to be spelled "cache", "content",
-       "nvram", or "config_dir" must not redirect a grant the descriptor
+       one. A settings key happening to be spelled "nvram" or
+       "config_dir" must not redirect a grant the descriptor
        already gave a fixed meaning to.
     2. Direct settings key, ``settings.get(path_key)`` (covers uppercase
        keys such as ROMS_PATH that the derived map doesn't recognize).
@@ -83,16 +80,6 @@ def _resolve_path_key(path_key: str, slug: str) -> str:
             return str(val)
     except RuntimeError:
         pass
-
-    if path_key == "appdata_xemu":
-        appdata = os.environ.get("APPDATA", "")
-        if not appdata:
-            raise SandboxError(
-                message="APPDATA environment variable is not set, cannot resolve xemu AppData path",
-                stage=SandboxStage.CONFIG_VALIDATION,
-                suggestions=["Ensure the application is running in a standard Windows user session"],
-            )
-        return str(Path(appdata) / "xemu")
 
     raise SandboxError(
         message=f"Cannot resolve path_key '{path_key}' for emulator '{slug}'",

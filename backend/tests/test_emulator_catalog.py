@@ -281,12 +281,11 @@ class TestProject64ContainerEnabled:
         assert entry["container_enabled"] is True
         assert entry["container_permanently_excluded"] is False
 
-    def test_install_dir_grants_execute_and_plugin_dir_stays_read_only(self):
+    def test_install_dir_grants_execute(self):
         from backend.service.utils.emulator_catalog import get_emulator
 
         access = {e["path_key"]: e["access"] for e in get_emulator("project64")["container_broker_files"]}
         assert access["install_dir"] == "rwx"
-        assert access["plugin_dir"] == "r"
 
     def test_carries_rx_secure_emulators_root_entry(self):
         from backend.service.utils.emulator_catalog import get_emulator

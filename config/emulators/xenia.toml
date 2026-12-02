@@ -26,16 +26,6 @@ path_key = "install_dir"
 access = "rw"
 mode = "grant"
 
-[[container_broker_files]]
-path_key = "content"
-access = "rw"
-mode = "grant"
-
-[[container_broker_files]]
-path_key = "cache"
-access = "rw"
-mode = "grant"
-
 [[known_limitations]]
 title = "Default GPU backend (D3D12) can crash on AMD hardware"
 severity = "warning"

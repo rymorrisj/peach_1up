@@ -27,11 +27,6 @@ access = "rwx"
 mode = "grant"
 
 
-[[container_broker_files]]
-path_key = "saves_dir"
-access = "rw"
-mode = "grant"
-
 [[dependencies]]
 name = "mesen-fds-bios"
 acquire_method = "user_supplied"

@@ -33,21 +33,6 @@ access = "rwx"
 mode = "grant"
 
 
-[[container_broker_files]]
-path_key = "memcards_dir"
-access = "rw"
-mode = "grant"
-
-[[container_broker_files]]
-path_key = "cache_dir"
-access = "rw"
-mode = "grant"
-
-[[container_broker_files]]
-path_key = "savestates_dir"
-access = "rw"
-mode = "grant"
-
 [[dependencies]]
 name = "ps1-bios"
 acquire_method = "user_supplied"

@@ -37,21 +37,6 @@ path_key = "emulators_root"
 access = "rx"
 mode = "secure"
 
-[[container_broker_files]]
-path_key = "pj64_save_dir"
-access = "rw"
-mode = "grant"
-
-[[container_broker_files]]
-path_key = "plugin_dir"
-access = "r"
-mode = "grant"
-
-[[container_broker_files]]
-path_key = "pj64_config_dir"
-access = "rw"
-mode = "grant"
-
 [[known_limitations]]
 title = "First-run Support prompt"
 severity = "info"

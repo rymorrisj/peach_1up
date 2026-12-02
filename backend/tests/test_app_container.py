@@ -184,12 +184,10 @@ class TestBuildContainerMoniker:
 
 
 class TestValidateDescriptorGrantSurface:
-    def test_passes_against_real_emulator_catalog(self, monkeypatch, tmp_path):
-        """Runs against the real config/emulators/ catalog, unpatched. APPDATA
-        is stubbed so xemu's appdata_xemu path_key resolves off Windows too."""
+    def test_passes_against_real_emulator_catalog(self):
+        """Runs against the real config/emulators/ catalog, unpatched."""
         import backend.service.utils.host_os.windows.app_container as app_container
 
-        monkeypatch.setenv("APPDATA", str(tmp_path))
         app_container.validate_descriptor_grant_surface()
 
     def test_raises_for_descriptor_with_unresolvable_path_key(self, monkeypatch):

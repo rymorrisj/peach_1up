@@ -160,13 +160,12 @@ class EmulatorDescriptor(BaseModel):
         legitimately resolve to the same directory.
 
         Path identity is checked against the derived-path map only
-        (emulator_paths.resolve_derived_path). The settings tier and the
-        appdata_xemu branch of app_container._resolve_path_key are deliberately
-        not consulted here: this validator runs at TOML-parse time, so it must
-        not pull the settings/database stack into the catalog load, and neither
-        tier can produce a path equal to a derived install_dir anyway. An entry
-        keyed on either tier resolves to None here, which simply fails to match
-        install_dir, exactly as a settings-resolved path would.
+        (emulator_paths.resolve_derived_path). The settings tier of
+        app_container._resolve_path_key is deliberately not consulted here:
+        this validator runs at TOML-parse time, so it must not pull the
+        settings/database stack into the catalog load, and that tier cannot
+        produce a path equal to a derived install_dir anyway. An entry keyed
+        on it resolves to None here, which simply fails to match install_dir.
         """
         if not (self.container_enabled and self.portable_sentinel):
             return self
