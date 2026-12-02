@@ -43,8 +43,8 @@ used; that approach was tried and removed in May 2026.
 | Mesen | true | |
 | PCSX2 | true | |
 | Xenia | true | |
-| xemu | true | Re-enabled 2026-08-11. The earlier QEMU TCG / `DeviceIoControl` diagnosis was wrong; the real cause was undersized limits colliding with xemu's pre-allocated JIT heap. |
-| 86Box | false | Works in some environments and not others. Disabled by default, not hard-capped, so it can be enabled per install. Not being investigated further. |
+| xemu | false | Disabled by default 2026-12-02, re-enableable only through the per-profile override. Two failures on a fresh machine, in sequence: the drive-root free-space probe is denied, and once that is bypassed XInput freezes the launch while it is enabled. See [XEMU_APPCONTAINER.md](XEMU_APPCONTAINER.md). The earlier QEMU TCG diagnosis was wrong and is not the cause. |
+| 86Box | false | Works in some environments and not others. Disabled by default. The Emulators page toggle returns 422; only the per-profile override can enable it. Not being investigated further. |
 | RPCS3 | false | JIT recompiler (Cell PPU/SPU and RSX) incompatible with AppContainer's restricted token. `container_permanently_excluded = false` in the TOML, which contradicts the `known_limitations` entry; see the open item in [CHANGELOG.md](../CHANGELOG.md). |
 | Project64 | false | `container_permanently_excluded = true`. Crashes on launch under AppContainer (`Main.cpp:99`, `exit_code=1`) even with limits raised. Root cause unknown. No override can turn it on. |
 

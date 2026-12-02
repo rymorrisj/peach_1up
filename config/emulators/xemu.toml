@@ -6,7 +6,7 @@ version = "0.8.134"
 binary = "xemu.exe"
 download_url = "https://xemu.app"
 portable_sentinel = "xemu.toml"
-container_enabled = true
+container_enabled = false
 container_hardcap_disabled = false
 skip_memory_limit = false
 skip_cpu_limit= false
@@ -65,14 +65,9 @@ severity = "info"
 description = "The Job Object CPU rate cap applies to xemu like every other emulator (skip_cpu_limit = false)."
 
 [[known_limitations]]
-title = "Shader cache writes to AppData"
-severity = "info"
-description = "xemu writes its shader cache to %APPDATA%\\xemu\\ regardless of portable mode. This is a known xemu limitation and cannot be overridden via config."
-
-[[known_limitations]]
-title = "AppContainer previously disabled due to undersized limits"
-severity = "info"
-description = "xemu was previously excluded from AppContainer on a suspected QEMU TCG/DeviceIoControl incompatibility; that diagnosis was wrong. The actual cause was memory and CPU limits too small for xemu's pre-allocated JIT heap, which caused an early exit that looked like an AppContainer incompatibility. With adequate limits xemu runs correctly under AppContainer and it is now enabled."
+title = "AppContainer is disabled by default"
+severity = "warning"
+description = "AppContainer is disabled by default. Enabling it can abort the launch (QEMU's free-space probe on the image drive root is denied inside the container) and, once that is bypassed, freezes the launch while XInput is enabled (XInput COM activation fails inside the container). A connected controller is not required. See dev_docs/XEMU_APPCONTAINER.md."
 
 [[known_limitations]]
 title = "Disc images must be in XISO format"

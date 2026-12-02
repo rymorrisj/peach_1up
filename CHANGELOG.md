@@ -105,7 +105,7 @@ Supersedes the 2026-06-04 xemu exclusion entry.
 | Emulator | AppContainer | Finding |
 |---|---|---|
 | Project64 | Permanently excluded | Crashes on launch under AppContainer (`Main.cpp:99`, `exit_code=1`), reproduced even with memory and CPU limits raised. Root cause unknown. `container_permanently_excluded = true`, so no profile or settings override can turn it back on. |
-| 86Box | Disabled by default | Works under AppContainer on some machines and not others. Environment-dependent enough that it's not worth chasing further right now. `container_enabled = false` with no hard cap, so it can be re-enabled per install. |
+| 86Box | Disabled by default | Works under AppContainer on some machines and not others. Environment-dependent enough that it's not worth chasing further right now. `container_enabled = false` with no hard cap, so it can be re-enabled per install. (Corrected 2026-12-02: the Emulators page toggle returns 422 for descriptor-disabled emulators; only the per-profile override can enable one.) |
 | xemu | Re-enabled | The 2026-06-04 QEMU TCG / `DeviceIoControl` diagnosis was wrong. The real cause was memory and CPU limits sized below xemu's pre-allocated JIT heap, which produced an early exit that looked like an AppContainer incompatibility. With the xbox era limits sized properly (above 2048 MB), xemu runs fine under AppContainer. |
 | DOSBox-X, DuckStation, Flycast, Mesen, PCSX2, Xenia | Enabled, clean | No open findings. |
 | RPCS3 | Disabled | Heavily JIT-based (Cell PPU/SPU and RSX); runtime code generation doesn't play well with AppContainer's restricted token. Job Object isolation only for now. |
@@ -331,8 +331,9 @@ and inter-process containment. Regular AppContainer only, not LPAC.
 | 2026-05-22 | AppContainer GUI processes need a window station grant. No visible windows without explicit `GENERIC_ALL` on `WinSta0` and its default desktop, applied once at provisioning time. Required for every SDL2 and Qt emulator. |
 | 2026-05-22 | Watchdog parent pid has to be a real process pid. `sandbox_host.exe` kills the sandboxed child if the parent dies, and a placeholder pid fires the watchdog immediately. |
 | 2026-05-28 | Per-emulator `era` in the TOML uses the most demanding era for AppContainer sizing. 86Box covers win95/98/XP and maps to `winxp`, so the container is never under-resourced. Don't retune these to a lighter era just to fix a mismatch. |
-| 2026-05-21 | xemu gets `%APPDATA%` write access at first launch. It writes its shader cache and settings there regardless of portable mode, and AppContainer doesn't redirect `%APPDATA%`. |
+| 2026-05-21 | xemu gets `%APPDATA%` write access at first launch. It writes its shader cache and settings there regardless of portable mode, and AppContainer doesn't redirect `%APPDATA%`. (Superseded 2026-12-02: no such grant exists; xemu 0.8.136 was observed writing its shader cache beside the binary.) |
 | 2026-06-04 | (Superseded 2026-08-11.) xemu got permanently excluded from AppContainer over a suspected QEMU TCG `DeviceIoControl` incompatibility. This is also where the TOML hard-cap pattern started: `container_enabled = false` in a descriptor locks out AppContainer no matter what settings or UI toggles say. |
+| 2026-12-02 | xemu AppContainer is disabled by default again. On a fresh machine two failures appear in sequence: QEMU's drive-root free-space probe is denied (exit code 3), and once that is bypassed XInput freezes on COM activation while XInput is enabled, pad or no pad. No non-admin fix keeps the controller working. container_enabled = false; the per-profile override can still enable it. Details in dev_docs/XEMU_APPCONTAINER.md. |
 
 ### P8, native installer and distribution
 

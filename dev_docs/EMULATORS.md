@@ -74,8 +74,7 @@ but nothing installed to use them.
 86Box's own Media menu; there is no playlist equivalent and none is planned.
 
 **AppContainer:** disabled by default. It works in some environments and not others, is
-environment-dependent, and is not being investigated further. Not hard-capped, so it can be
-enabled per install.
+environment-dependent, and is not being investigated further. The Emulators page toggle returns 422 for it; only the per-profile override can enable it.
 
 ## DuckStation
 
@@ -155,18 +154,13 @@ All three go in `emulators/xemu/data/default/`.
 
 **Portability is partial.** `-config_path` does not redirect the shader cache or log files,
 which always write to `%APPDATA%\xemu\` regardless. See
-[xemu issue #2480](https://github.com/mborgerson/xemu/issues/2480). AppContainer does not
-redirect `%APPDATA%` either, so the container SID is granted write access to that directory
-at first launch.
+[xemu issue #2480](https://github.com/mborgerson/xemu/issues/2480).
 
 **Memory cap must stay above 2048 MB.** xemu pre-allocates a 1 GB JIT buffer at startup and
 exits immediately with a paging file error if the `xbox` era cap is smaller. This is why the
 cap is enforced rather than skipped: sizing it correctly is the fix.
 
-**AppContainer is enabled** as of 2026-08-11. The previous exclusion blamed QEMU's TCG
-backend calling `DeviceIoControl` for qcow2 geometry; that diagnosis was wrong. The real
-cause was memory and CPU limits sized below the JIT heap, producing an early exit that
-looked like an incompatibility.
+**AppContainer is disabled by default** as of 2026-12-02. The 2026-08-11 re-enable (the earlier exclusion blamed QEMU's TCG backend calling `DeviceIoControl`, which was wrong; the cause was memory and CPU limits sized below the JIT heap) held on the development machine but not on a fresh one. Two failures remain inside a regular AppContainer, hit in sequence: the drive-root free-space probe aborts the launch first, and once that is bypassed XInput freezes it. Neither has a non-admin fix that keeps controller input working. It can be re-enabled per profile through the container override. Details: [XEMU_APPCONTAINER.md](XEMU_APPCONTAINER.md).
 
 ### Xbox disc images must be xiso
 

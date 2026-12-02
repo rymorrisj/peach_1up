@@ -305,7 +305,8 @@ explicit decision.
 
   | State | Emulators |
   |---|---|
-  | Enabled | DOSBox-X, DuckStation, Flycast, Mesen, PCSX2, RPCS3, Xenia, xemu |
+  | Enabled | DOSBox-X, DuckStation, Flycast, Mesen, PCSX2, RPCS3, Xenia |
+  | Disabled by default, per-profile override | xemu. Two failures on a fresh machine, in sequence (drive-root free-space probe denied, then an XInput freeze while XInput is enabled); see [XEMU_APPCONTAINER.md](XEMU_APPCONTAINER.md) |
   | Disabled, environment-dependent | 86Box. Works in some environments and not others, disabled by default, not being investigated further |
   | Enabled with skip_memory_limit | Project64. Crashes on launch (`Main.cpp:99`, `exit_code=1`) specifically when the memory limit is enforced alongside AppContainer, root cause unknown; runs with the memory limit disabled |
 
@@ -316,7 +317,7 @@ explicit decision.
 
   xemu was previously excluded on a suspected QEMU TCG / `DeviceIoControl` incompatibility.
   That diagnosis was wrong: the real cause was memory and CPU limits sized below its
-  pre-allocated JIT heap. It is enabled with adequate limits.
+  pre-allocated JIT heap. It was re-enabled on 2026-08-11 and disabled by default again on 2026-12-02 for unrelated reasons; see [XEMU_APPCONTAINER.md](XEMU_APPCONTAINER.md).
 
 - Container-enable resolution and media-broker config are single implementations in
   [`emulator_catalog.py`](../backend/service/utils/emulator_catalog.py):
@@ -326,8 +327,8 @@ explicit decision.
   media file" (`box86.py`, `dosbox.py`, `xemu.py`) still build their own `SandboxConfig`.
   A slug marked `container_permanently_excluded` rejects a profile-level override here:
   `resolve_container_enabled()` ignores it and logs a warning. `PATCH /{slug}/sandbox`
-  separately rejects enabling a permanently disabled container with 400, so both routes
-  into container gating are covered. **No descriptor currently carries that flag.**
+  separately rejects enabling any descriptor-disabled container with 422, permanently
+  excluded or not, so the profile override is the only way to enable one. **No descriptor currently carries that flag.**
   Project64's earlier `Main.cpp:99` crash turned out to be specific to the memory limit
   being enforced alongside AppContainer, not a blanket incompatibility, so it now ships
   `container_enabled = true` with `skip_memory_limit = true` instead of being permanently
@@ -339,8 +340,9 @@ explicit decision.
   `apply_limits=False`: `sandbox_host.exe`'s own Job Object already applied the numeric
   limits before the process resumed, so the Python-side job exists only as a teardown handle
   and for launch-history reporting.
-- Emulators that have not passed the AppContainer test matrix ship with Job Object only and
-  a visible warning on the Emulators page. The no-fallback abort policy still applies.
+- Emulators that have not passed the AppContainer test matrix ship with Job Object only.
+  Where a hard cap applies, the Emulators page shows a banner; otherwise the reason is
+  listed under Known Limitations. The no-fallback abort policy still applies.
 
 Implementation lives in the [`wincage`](https://pypi.org/project/wincage/) package:
 `wincage/process.py` and `wincage/job.py` for the Python side, `wincage/src/container.cpp`,
@@ -439,7 +441,7 @@ where the memory cap itself is what triggers its AppContainer crash.
 | PCSX2 | true | false | false | Historically in the Qt fast-fail group; enforced today |
 | Project64 | true | false | true | Crashes under AppContainer specifically when the memory limit is enforced (`Main.cpp:99`, root cause unknown). Runs with `container_enabled = true` and the memory limit waived; the CPU limit and AppContainer isolation itself are unaffected |
 | RPCS3 | true | false | false | Confirmed working under AppContainer despite its JIT-heavy Cell PPU/SPU and RSX recompilation |
-| xemu | true | false | false | Re-enabled 2026-08-11 once the `xbox` era limits were sized above its JIT heap. No skip flag was needed |
+| xemu | false | false | false | Disabled by default 2026-12-02, see [XEMU_APPCONTAINER.md](XEMU_APPCONTAINER.md). Limits were sized above its JIT heap on 2026-08-11; no skip flag needed |
 | Xenia | true | false | false | No waiver history |
 | 86box-roms | n/a | false | false | Not a launchable process (`install_type = "rom_pack"`); both flags are set only for schema uniformity |
 

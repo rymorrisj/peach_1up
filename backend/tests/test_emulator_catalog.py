@@ -192,6 +192,12 @@ class TestResolveContainerEnabled:
         monkeypatch.setattr(emulator_catalog, "get_emulator", lambda slug: {"container_enabled": True})
         assert emulator_catalog.resolve_container_enabled("dosbox-x", False) is False
 
+    def test_xemu_descriptor_disabled_but_profile_override_enables(self):
+        from backend.service.utils import emulator_catalog
+
+        assert emulator_catalog.resolve_container_enabled("xemu", None) is False
+        assert emulator_catalog.resolve_container_enabled("xemu", True) is True
+
     def test_none_override_falls_back_to_catalog_value(self, monkeypatch):
         from backend.service.utils import emulator_catalog
 
