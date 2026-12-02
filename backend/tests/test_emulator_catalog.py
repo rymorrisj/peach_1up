@@ -259,7 +259,7 @@ class TestSandboxSettingsAreStrict:
 
 
 # ---------------------------------------------------------------------------
-# Project64: AppContainer off, durable in the descriptor
+# Project64: AppContainer on (experiment: rwx install_dir), durable in the descriptor
 #
 # These read the real config/emulators/project64.toml (no get_emulator stub),
 # so they fail if the descriptor ever regresses. Only the settings store is
@@ -267,55 +267,66 @@ class TestSandboxSettingsAreStrict:
 # ---------------------------------------------------------------------------
 
 
-class TestProject64ContainerExcluded:
+class TestProject64ContainerEnabled:
     @pytest.fixture(autouse=True)
     def _empty_settings(self, monkeypatch):
         from backend.service.utils import emulator_catalog
 
         monkeypatch.setattr(emulator_catalog._settings, "get", lambda key, default=None: default)
 
-    def test_descriptor_loads_with_exclusion_flags(self):
+    def test_descriptor_loads_with_container_flags(self):
         from backend.service.utils.emulator_catalog import get_emulator
 
         entry = get_emulator("project64")
-        assert entry["container_enabled"] is False
-        assert entry["container_permanently_excluded"] is True
+        assert entry["container_enabled"] is True
+        assert entry["container_permanently_excluded"] is False
+
+    def test_install_dir_grants_execute_and_plugin_dir_stays_read_only(self):
+        from backend.service.utils.emulator_catalog import get_emulator
+
+        access = {e["path_key"]: e["access"] for e in get_emulator("project64")["container_broker_files"]}
+        assert access["install_dir"] == "rwx"
+        assert access["plugin_dir"] == "r"
+
+    def test_carries_rx_secure_emulators_root_entry(self):
+        from backend.service.utils.emulator_catalog import get_emulator
+
+        entries = [e for e in get_emulator("project64")["container_broker_files"] if e["path_key"] == "emulators_root"]
+        assert [(e["access"], e["mode"]) for e in entries] == [("rx", "secure")]
 
     def test_descriptor_validates_against_schema(self):
         from backend.service.utils.emulator_catalog import get_emulator
         from backend.service.utils.emulator_descriptor import EmulatorDescriptor
 
         descriptor = EmulatorDescriptor.model_validate(get_emulator("project64"))
-        assert descriptor.container_enabled is False
-        assert descriptor.container_permanently_excluded is True
+        assert descriptor.container_enabled is True
+        assert descriptor.container_permanently_excluded is False
 
-    def test_resolves_disabled_with_no_override(self):
+    def test_resolves_enabled_with_no_override(self):
         from backend.service.utils import emulator_catalog
 
-        assert emulator_catalog.resolve_container_enabled("project64", None) is False
+        assert emulator_catalog.resolve_container_enabled("project64", None) is True
 
-    def test_settings_override_cannot_enable_container(self, monkeypatch):
-        # A stored sandbox_project64_container_enabled=True must not win: the
-        # descriptor's container_enabled=false floors the settings override.
+    def test_settings_row_false_turns_container_off(self, monkeypatch):
         from backend.service.utils import emulator_catalog
 
         monkeypatch.setattr(
             emulator_catalog._settings,
             "get",
-            lambda key, default=None: True if key == "sandbox_project64_container_enabled" else default,
+            lambda key, default=None: False if key == "sandbox_project64_container_enabled" else default,
         )
         assert emulator_catalog.get_container_enabled("project64") is False
         assert emulator_catalog.resolve_container_enabled("project64", None) is False
 
-    def test_profile_or_spec_override_true_is_ignored_and_warns(self, caplog):
+    def test_profile_or_spec_override_is_honoured_without_warning(self, caplog):
         # Profile.container_enabled and LaunchSpec.container_enabled both feed
         # the same override argument of resolve_container_enabled().
         from backend.service.utils import emulator_catalog
 
         with caplog.at_level("WARNING"):
-            result = emulator_catalog.resolve_container_enabled("project64", True)
-        assert result is False
-        assert any("permanently excluded" in r.getMessage() for r in caplog.records)
+            assert emulator_catalog.resolve_container_enabled("project64", True) is True
+            assert emulator_catalog.resolve_container_enabled("project64", False) is False
+        assert not any("permanently excluded" in r.getMessage() for r in caplog.records)
 
     def test_cpu_limit_is_enforced(self):
         from backend.service.utils import emulator_catalog
@@ -333,7 +344,7 @@ class TestProject64ContainerExcluded:
         assert emulator_catalog.get_emulator("project64")["skip_memory_limit"] is True
         assert emulator_catalog.get_skip_memory_limit("project64") is True
 
-    def test_known_limitations_record_exclusion_and_support_prompt(self):
+    def test_known_limitations_record_support_prompt(self):
         # LimitationsTab renders these verbatim and only styles "warning" and
         # "critical"; the schema itself accepts any string, so pin the values
         # the UI actually understands.
@@ -342,13 +353,36 @@ class TestProject64ContainerExcluded:
         limits = get_emulator("project64")["known_limitations"]
         assert {lim["severity"] for lim in limits} <= {"info", "warning", "critical"}
         text = " ".join(f"{lim['title']} {lim['description']}" for lim in limits)
-        assert "AppContainer" in text and "main.cpp" in text
         assert "Support Project64" in text
 
 
 # ---------------------------------------------------------------------------
 # build_media_broker_config
 # ---------------------------------------------------------------------------
+
+
+class TestExecutableInstallDirGrants:
+    @pytest.fixture(autouse=True)
+    def _empty_settings(self, monkeypatch):
+        from backend.service.utils import emulator_catalog
+
+        monkeypatch.setattr(emulator_catalog._settings, "get", lambda key, default=None: default)
+
+    @pytest.mark.parametrize("slug", ["duckstation", "rpcs3", "pcsx2", "mesen"])
+    def test_install_dir_grants_rwx(self, slug):
+        from backend.service.utils.emulator_catalog import get_emulator
+
+        access = {e["path_key"]: e["access"] for e in get_emulator(slug)["container_broker_files"]}
+        assert access["install_dir"] == "rwx"
+
+
+def test_emulators_root_resolves_to_parent_of_install_dir(monkeypatch, tmp_path):
+    from backend.service.utils import emulator_paths
+
+    monkeypatch.setattr(emulator_paths, "get_base_path", lambda: tmp_path)
+    root = emulator_paths.resolve_derived_path("emulators_root", "project64")
+    assert root == str(tmp_path / "emulators")
+    assert emulator_paths.resolve_derived_path("install_dir", "project64") == str(tmp_path / "emulators" / "project64")
 
 
 class TestBuildMediaBrokerConfig:

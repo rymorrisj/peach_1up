@@ -41,6 +41,9 @@ def resolve_derived_path(path_key: str, slug: str) -> str | None:
     """
     base = get_base_path()
     derived: dict[str, Path] = {
+        # Folder holding every emulator install dir. Granted "rx" + "secure"
+        # (this folder only) so a container can traverse and list its parent.
+        "emulators_root": base / "emulators",
         # Emulator install root (binary directory).
         "install_dir": base / "emulators" / slug,
         # Per-emulator save-state directory (e.g. Flycast, Mesen, Project64).

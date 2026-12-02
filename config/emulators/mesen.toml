@@ -23,7 +23,7 @@ supported_formats = [".nes", ".chd", ".sfc", ".smc", ".fig", ".swc", ".zip"]
 
 [[container_broker_files]]
 path_key = "install_dir"
-access = "rw"
+access = "rwx"
 mode = "grant"
 
 

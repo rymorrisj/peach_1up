@@ -176,6 +176,12 @@ class TestContainerBrokerFileExactlyOnePathSource:
     def test_path_only_is_valid(self):
         ContainerBrokerFile(path="C:/some/literal/path", access="r")
 
+    def test_rx_access_is_valid(self):
+        assert ContainerBrokerFile(path_key="emulators_root", access="rx", mode="secure").access == "rx"
+
+    def test_rwx_access_is_valid(self):
+        assert ContainerBrokerFile(path_key="install_dir", access="rwx").access == "rwx"
+
     def test_neither_path_key_nor_path_raises(self):
         with pytest.raises(ValidationError):
             ContainerBrokerFile(access="r")
@@ -241,6 +247,42 @@ class TestValidateInstallDirWriteAccess:
             )
         )
         assert descriptor.container_enabled is True
+
+    def test_install_dir_with_rwx_access_directly_passes(self):
+        descriptor = EmulatorDescriptor(
+            **_valid_kwargs(
+                container_enabled=True,
+                portable_sentinel=".installed",
+                container_broker_files=[{"path_key": "install_dir", "access": "rwx"}],
+            )
+        )
+        assert descriptor.container_enabled is True
+
+    def test_install_dir_read_only_with_config_dir_rwx_grant_resolving_identically_passes(self):
+        descriptor = EmulatorDescriptor(
+            **_valid_kwargs(
+                container_enabled=True,
+                portable_sentinel=".installed",
+                container_broker_files=[
+                    {"path_key": "install_dir", "access": "r"},
+                    {"path_key": "config_dir", "access": "rwx", "mode": "grant"},
+                ],
+            )
+        )
+        assert descriptor.container_enabled is True
+
+    def test_install_dir_read_only_with_rwx_but_non_grant_mode_still_raises(self):
+        with pytest.raises(ValidationError, match="needs write access"):
+            EmulatorDescriptor(
+                **_valid_kwargs(
+                    container_enabled=True,
+                    portable_sentinel=".installed",
+                    container_broker_files=[
+                        {"path_key": "install_dir", "access": "r"},
+                        {"path_key": "config_dir", "access": "rwx", "mode": "secure"},
+                    ],
+                )
+            )
 
     def test_install_dir_read_only_with_no_matching_rw_grant_raises(self):
         with pytest.raises(ValidationError, match="needs write access"):

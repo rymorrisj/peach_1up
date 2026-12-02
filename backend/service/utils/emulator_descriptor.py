@@ -54,7 +54,8 @@ class ContainerBrokerFile(BaseModel):
 
     path_key: Optional[str] = None
     path: Optional[str] = None
-    access: Literal["r", "rw", "x"]
+    # Mirrors wincage's Access set. "rx" lists a directory; "rwx" also runs files.
+    access: Literal["r", "rw", "x", "rx", "rwx"]
     mode: Literal["grant", "secure", "inherit"] = "grant"
 
     @model_validator(mode="after")
@@ -150,8 +151,8 @@ class EmulatorDescriptor(BaseModel):
 
         ensure_portable_mode() touches portable_sentinel next to the binary
         (install_dir) whenever container_enabled is true and the sentinel is
-        non-empty. install_dir must therefore grant "rw" directly, or another
-        broker entry with access="rw" and mode="grant" must resolve to the
+        non-empty. install_dir must therefore grant "rw" or "rwx" directly, or
+        another broker entry with access="rw" or "rwx" and mode="grant" must resolve to the
         identical directory - the 86box pattern, where config_dir doubles
         install_dir, so the "r" grant on install_dir there is inert rather
         than a bug. Path identity is checked via _resolve_path_key's derived
@@ -182,13 +183,13 @@ class EmulatorDescriptor(BaseModel):
 
         install_dir_path = _resolve(install_dir_entries[0])
         for entry in self.container_broker_files:
-            if entry.access == "rw" and entry.mode == "grant" and _resolve(entry) == install_dir_path:
+            if entry.access in ("rw", "rwx") and entry.mode == "grant" and _resolve(entry) == install_dir_path:
                 return self
 
         raise ValueError(
             f"{self.slug}: container_enabled=true with a non-empty portable_sentinel "
             f"('{self.portable_sentinel}') needs write access to create it, but "
-            "install_dir is access='r' and no other rw+grant broker entry resolves "
+            "install_dir is access='r' and no other rw or rwx grant broker entry resolves "
             "to the identical directory."
         )
 

@@ -304,7 +304,7 @@ class TestUngatedRoutes:
 
 # ---------------------------------------------------------------------------
 # PATCH /{slug}/sandbox refuses to turn on a container that launches ignore
-# (86Box descriptor floor, Project64 exclusion), and the list shows what a
+# (86Box descriptor floor), and the list shows what a
 # launch resolves rather than the raw settings row.
 # ---------------------------------------------------------------------------
 
@@ -314,7 +314,7 @@ class TestSandboxPatchIgnoredContainer:
         "slug,enabled,status",
         [
             ("86box", True, 422),
-            ("project64", True, 422),
+            ("project64", True, 200),
             ("86box", False, 200),
             ("project64", False, 200),
             ("duckstation", True, 200),
@@ -341,7 +341,7 @@ class TestCatalogListEffectiveSandbox:
         rows = {
             "sandbox_86box_container_enabled": True,  # descriptor floor, ignored
             "sandbox_86box_skip_cpu_limit": True,  # descriptor floor, ignored
-            "sandbox_project64_container_enabled": True,  # excluded, ignored
+            "sandbox_project64_container_enabled": True,  # takes effect
             "sandbox_duckstation_container_enabled": False,  # takes effect
         }
         monkeypatch.setattr(emulators._settings, "get", lambda key, default=None: rows.get(key, default))
@@ -350,7 +350,7 @@ class TestCatalogListEffectiveSandbox:
 
         entries = {e["slug"]: e for e in c.get("/api/v1/emulator-items").json()}
 
-        expected = {"86box": False, "project64": False, "duckstation": False, "pcsx2": True}
+        expected = {"86box": False, "project64": True, "duckstation": False, "pcsx2": True}
         assert {slug: entries[slug]["container_enabled"] for slug in expected} == expected
         assert entries["86box"]["skip_cpu_limit"] is False
         assert entries["project64"]["skip_memory_limit"] is True

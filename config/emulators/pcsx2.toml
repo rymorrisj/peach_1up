@@ -28,7 +28,7 @@ guidance_url = "https://pcsx2.net"
 
 [[container_broker_files]]
 path_key = "install_dir"
-access = "rw"
+access = "rwx"
 mode = "grant"
 
 

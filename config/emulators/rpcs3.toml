@@ -24,7 +24,7 @@ guidance_url = "https://rpcs3.net/quickstart"
 
 [[container_broker_files]]
 path_key = "install_dir"
-access = "rw"
+access = "rwx"
 mode = "grant"
 
 [[dependencies]]
