@@ -569,7 +569,7 @@ requires-dist = [
     { name = "sqlalchemy", specifier = ">=2.0.0" },
     { name = "sqlmodel", specifier = ">=0.0.21" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.30.0" },
-    { name = "wincage", specifier = ">=0.1.0" },
+    { name = "wincage", specifier = ">=0.2.0" },
 ]
 
 [package.metadata.requires-dev]
@@ -1244,8 +1244,8 @@ wheels = [
 
 [[package]]
 name = "wincage"
-version = "0.1.0"
+version = "0.2.0"
 source = { registry = "https://pypi.org/simple" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/9f/48/7eaeba23436f6954c0bc31932b9347015a3b4808e4a1ee14a10aabbec7ef/wincage-0.1.0-cp314-cp314-win_amd64.whl", hash = "sha256:4e4b7d9a2cd77c19bbcbd70986a3fe03bd61546e52ecebe4b4a8ff7c9c0210be", size = 3974942, upload-time = "2026-08-18T02:30:51.423Z" },
+    { url = "https://files.pythonhosted.org/packages/e9/2b/adee78751125bc557d392d54e884f8d7cad342950e9a3ca3ce9474b66a30/wincage-0.2.0-cp314-cp314-win_amd64.whl", hash = "sha256:92f6d64141b5d5d6e493bb137a558b6feda6f168707b8dcfc1b7dce6eeeed0b6", size = 3279548, upload-time = "2026-12-01T21:21:02.896Z" },
 ]
