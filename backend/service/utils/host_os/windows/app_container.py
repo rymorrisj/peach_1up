@@ -10,7 +10,7 @@ handles AppContainer creation and resource brokering at the Win32 level.
 from __future__ import annotations
 
 import wincage
-from backend.core.logger import get_logger
+from backend.core.logger import get_audit_logger, get_logger
 from backend.service.utils.emulator_catalog import (
     get_emulator,
     get_emulator_sizing_platform,
@@ -259,4 +259,6 @@ def reset_container(emulator_slug: str, user_item_id: int | None = None) -> None
     Raises:
         SandboxError: stage=CONTAINER_PROVISION if the reset command fails.
     """
-    wincage.reset_container(build_container_moniker(emulator_slug, user_item_id))
+    moniker = build_container_moniker(emulator_slug, user_item_id)
+    wincage.reset_container(moniker)
+    get_audit_logger().info("Sandbox container reset: moniker=%s", moniker)

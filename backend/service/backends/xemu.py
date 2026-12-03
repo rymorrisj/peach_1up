@@ -340,10 +340,6 @@ def launch(spec: "LaunchSpec") -> Tuple[SandboxProcess, WindowsJobObject]:
         if spec.media_path is not None:
             sandbox_config.broker_files.append(BrokerFile(path=str(spec.media_path.parent), access="r", mode="grant"))
             sandbox_config.broker_files.append(BrokerFile(path=str(spec.media_path), access="r", mode="inherit"))
-        logger.debug(
-            "xemu.launch: broker_files=[%s]",
-            ", ".join(f"{bf.mode}:{bf.access}:{bf.path}" for bf in sandbox_config.broker_files),
-        )
     else:
         sandbox_config = None
 

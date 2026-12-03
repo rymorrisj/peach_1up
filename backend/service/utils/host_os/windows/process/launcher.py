@@ -20,7 +20,7 @@ import subprocess
 import yaml
 from pathlib import Path
 
-from backend.core.logger import get_logger
+from backend.core.logger import get_audit_logger, get_logger
 from backend.core.settings import get_base_path
 from backend.service.utils.platforms_config import get_platforms_config, get_cpu_min_rate
 from wincage import (
@@ -33,6 +33,7 @@ from wincage import (
 from backend.service.utils.emulator_catalog import get_skip_memory_limit, get_skip_cpu_limit
 
 logger = get_logger(__name__)
+_audit = get_audit_logger()
 
 _PLATFORMS_YAML: Path = get_base_path() / "config" / "platforms.yaml"
 
@@ -110,6 +111,14 @@ def launch_under_job_object(
         sandbox_config.cpu_min_rate = cpu_min_rate_percent
         sandbox_config.skip_cpu_limit = skip_cpu_limit
         sandbox_config.memory_limit_mb = None if skip_memory_limit else memory_limit_mb
+        for bf in sandbox_config.broker_files:
+            _audit.info(
+                "Sandbox grant: moniker=%s mode=%s access=%s path=%r",
+                sandbox_config.moniker,
+                bf.mode,
+                bf.access,
+                bf.path,
+            )
 
     process = launch_suspended(
         executable_path,

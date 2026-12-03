@@ -181,7 +181,7 @@ def setup_logging() -> None:
 
     _file_handlers.extend([app_h, err_h])
 
-    for parent_name in ("backend", "peach"):
+    for parent_name in ("backend", "peach", "wincage"):
         parent_logger = logging.getLogger(parent_name)
         # Owns log routing for the whole backend/peach namespace from here down,
         # same as the propagate=False every individual child logger used to set
