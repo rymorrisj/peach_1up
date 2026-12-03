@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Tuple
 
 from backend.constants_generated import Platform
 from backend.service.utils.emulator_catalog import (
+    media_broker_files,
     resolve_container_enabled,
     get_install_path,
     validate_bios_from_descriptor,
@@ -25,7 +26,7 @@ from backend.service.utils.emulator_catalog import (
 from backend.service.utils.file_types import supported_extensions_for_platform
 from backend.service.utils.detection.xbox_image import XboxDvdRipDetected, detect_xbox_image_type
 from backend.service.utils.host_os.windows.process.launcher import launch_under_job_object
-from wincage import BrokerFile, SandboxProcess, WindowsJobObject
+from wincage import SandboxProcess, WindowsJobObject
 from backend.core.logger import get_logger
 
 logger = get_logger(__name__)
@@ -330,16 +331,9 @@ def launch(spec: "LaunchSpec") -> Tuple[SandboxProcess, WindowsJobObject]:
             get_container_config as _build_sandbox_cfg,
         )
 
-        hdd_path = data_dir / "xbox_hdd.qcow2"
-        sandbox_config = _build_sandbox_cfg(
-            "xemu",
-            executable_path,
-            launch_paths={"hdd_image": str(hdd_path)},
-            user_item_id=spec.user_item_id,
-        )
+        sandbox_config = _build_sandbox_cfg("xemu", executable_path, user_item_id=spec.user_item_id)
         if spec.media_path is not None:
-            sandbox_config.broker_files.append(BrokerFile(path=str(spec.media_path.parent), access="r", mode="grant"))
-            sandbox_config.broker_files.append(BrokerFile(path=str(spec.media_path), access="r", mode="inherit"))
+            sandbox_config.broker_files.extend(media_broker_files(spec.media_path))
     else:
         sandbox_config = None
 

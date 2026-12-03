@@ -10,7 +10,7 @@ handles AppContainer creation and resource brokering at the Win32 level.
 from __future__ import annotations
 
 import wincage
-from backend.core.logger import get_audit_logger, get_logger
+from backend.core.logger import get_audit_logger
 from backend.service.utils.emulator_catalog import (
     get_emulator,
     get_emulator_sizing_platform,
@@ -20,8 +20,6 @@ from backend.service.utils.emulator_catalog import (
 from backend.service.utils.emulator_paths import resolve_derived_path
 from backend.service.utils.platforms_config import get_cpu_min_rate, get_platform_config
 from wincage import BrokerFile, SandboxConfig, SandboxError, SandboxStage
-
-logger = get_logger(__name__)
 
 # Floor mirrors MinRate in job_objects.py (cpu_min_rate_percent * 100 / 10000).
 _CPU_MIN_RATE: int = get_cpu_min_rate("")
@@ -145,15 +143,6 @@ def get_container_config(
     sizing_limits = _load_sizing_limits(emulator_slug)
 
     files_raw = descriptor.get("container_broker_files", [])
-
-    if any(e.get("path_key") == "hdd_image" for e in files_raw):
-        if not launch_paths or "hdd_image" not in launch_paths:
-            logger.warning(
-                "hdd_image broker_file for '%s' is using the directory placeholder "
-                "(emulators/xemu/); pass hdd_image in launch_paths for a "
-                "tighter grant targeting the specific .qcow2 file.",
-                emulator_slug,
-            )
 
     broker_files: list[BrokerFile] = [
         BrokerFile(

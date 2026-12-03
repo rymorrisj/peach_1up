@@ -390,6 +390,35 @@ class SandboxConfigUnavailable(RuntimeError):
     """A launch resolved as sandboxed has no buildable SandboxConfig. The coordinator refuses it with a 422."""
 
 
+# Formats whose companion files (tracks, resources) sit beside them, so the folder must be readable.
+_SIBLING_FORMATS = {".cue", ".gdi", ".xex"}
+
+
+def media_broker_files(media: Path) -> list:
+    """The one place a media grant is built. A single-file format gets a non-recursive read ACE on the
+    file alone. A sibling-file format (above) or a disc folder gets a recursive read grant on its
+    folder, refused unless that folder is neither a drive root nor holds the app's own files."""
+    from backend.service.utils.path_utils import normalise_path
+    from fastapi import HTTPException
+    from wincage import BrokerFile
+
+    if media.is_dir() or media.suffix.lower() in _SIBLING_FORMATS:
+        folder = media if media.is_dir() else media.parent
+        try:
+            resolved = normalise_path(str(folder), tree=True)
+            refused = resolved.parent == resolved
+        except HTTPException, ValueError:
+            refused = True
+        if refused:
+            raise SandboxConfigUnavailable(
+                f"The sandbox cannot read '{folder}': this game needs its whole folder readable, and that "
+                "folder is a drive root, holds Peach 1UP's own files (settings, database, logs), or is not "
+                "an allowed path. Move the game into library/ or into its own subfolder and launch again."
+            )
+        return [BrokerFile(path=str(resolved), access="r", mode="grant")]
+    return [BrokerFile(path=str(media), access="r", mode="secure")]
+
+
 def build_media_broker_config(
     slug: str,
     exe_path: str,
@@ -397,21 +426,18 @@ def build_media_broker_config(
     user_item_id: int | None,
     container_enabled: bool,
 ) -> "SandboxConfig | None":
-    """Build a SandboxConfig granting read-only broker access to *media_path*.
+    """Build a SandboxConfig granting read-only broker access to *media_path* (see media_broker_files).
 
     Shared by backends whose only per-launch broker requirement is exposing
-    the read-only media file and its parent directory to the AppContainer
-    (console.py, flycast.py, rpcs3.py for files). Backends with different broker-file needs
+    the read-only media to the AppContainer
+    (console.py, flycast.py, xenia.py, rpcs3.py for files). Backends with different broker-file needs
     (86box.py, xemu.py, dosbox.py) build their own SandboxConfig and do not
     use this helper. Returns None when container_enabled is false.
     """
     if not container_enabled:
         return None
-    from wincage import BrokerFile
-
     sandbox_config = get_container_config(slug, exe_path, user_item_id=user_item_id)
-    sandbox_config.broker_files.append(BrokerFile(path=str(media_path.parent), access="r", mode="grant"))
-    sandbox_config.broker_files.append(BrokerFile(path=str(media_path), access="r", mode="inherit"))
+    sandbox_config.broker_files.extend(media_broker_files(media_path))
     return sandbox_config
 
 

@@ -248,10 +248,10 @@ def _run_launch(env, media, pkg_install, override):
 @pytest.mark.parametrize(
     "name,make_dir,expected",
     [
-        ("game.iso", False, [("{lib}", "r", "grant"), ("{media}", "r", "inherit")]),
+        ("game.iso", False, [("{media}", "r", "secure")]),
         ("BLUS30001", True, [("{media}", "r", "grant")]),
         (None, False, []),
-        ("game.pkg", False, [("{lib}", "r", "grant"), ("{media}", "r", "inherit")]),
+        ("game.pkg", False, [("{media}", "r", "secure")]),
     ],
     ids=["iso", "disc_folder", "installed_pkg", "pkg_install"],
 )

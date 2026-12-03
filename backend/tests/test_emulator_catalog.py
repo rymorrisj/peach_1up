@@ -404,7 +404,7 @@ class TestBuildMediaBrokerConfig:
 
         rows = {"sandbox_duckstation_container_enabled": False}
         monkeypatch.setattr(emulator_catalog._settings, "get", lambda key, default=None: rows.get(key, default))
-        media_path = tmp_path / "game.cue"
+        media_path = tmp_path / "game.chd"
 
         enabled = emulator_catalog.resolve_container_enabled("duckstation", True)
         result = emulator_catalog.build_media_broker_config("duckstation", "duckstation.exe", media_path, 1, enabled)
@@ -412,7 +412,7 @@ class TestBuildMediaBrokerConfig:
         assert result.moniker == "Peach1UP.duckstation.1"
         assert result.broker_files[-1].path == str(media_path)
 
-    def test_builds_grant_and_inherit_broker_files_when_enabled(self, tmp_path, monkeypatch):
+    def test_builds_one_secure_file_entry_for_a_single_file_format(self, tmp_path, monkeypatch):
         from backend.service.utils import emulator_catalog
         from wincage import SandboxConfig
 
@@ -427,11 +427,4 @@ class TestBuildMediaBrokerConfig:
         )
 
         assert result is base_config
-        assert len(result.broker_files) == 2
-        grant, inherit = result.broker_files
-        assert grant.path == str(media_path.parent)
-        assert grant.access == "r"
-        assert grant.mode == "grant"
-        assert inherit.path == str(media_path)
-        assert inherit.access == "r"
-        assert inherit.mode == "inherit"
+        assert [(b.path, b.access, b.mode) for b in result.broker_files] == [(str(media_path), "r", "secure")]

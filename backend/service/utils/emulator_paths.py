@@ -48,9 +48,6 @@ def resolve_derived_path(path_key: str, slug: str) -> str | None:
         "config_dir": base / "emulators" / slug,
         # xemu NVRAM/VM state directory.
         "nvram": base / "emulators" / slug / "vms",
-        # xemu HDD image fallback: grants the whole xemu emulator dir when launch_paths
-        # does not supply the specific .qcow2 path.
-        "hdd_image": base / "emulators" / "xemu",
     }
 
     if path_key in derived:

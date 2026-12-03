@@ -25,11 +25,6 @@ path_key = "install_dir"
 access = "rw"
 mode = "grant"
 
-[[container_broker_files]]
-path_key = "hdd_image"
-access = "rw"
-mode = "inherit"
-
 [[dependencies]]
 name = "xbox-bios"
 acquire_method = "user_supplied"

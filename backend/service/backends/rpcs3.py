@@ -37,6 +37,7 @@ from backend.service.utils.detection import MediaTarget, resolve_ps3_target
 from backend.service.utils.emulator_catalog import (
     SandboxConfigUnavailable,
     build_media_broker_config,
+    media_broker_files,
     get_container_config,
     get_emulator,
     get_install_path,
@@ -46,7 +47,7 @@ from backend.service.utils.file_types import supported_extensions_for_platform
 from backend.service.utils.ini_writer import set_ini_key
 from backend.service.utils.path_utils import resolve_under
 from backend.service.utils.host_os.windows.process.launcher import launch_under_job_object
-from wincage import BrokerFile, SandboxConfig, SandboxError, SandboxProcess, WindowsJobObject
+from wincage import SandboxConfig, SandboxError, SandboxProcess, WindowsJobObject
 
 logger = get_logger(__name__)
 
@@ -277,10 +278,9 @@ def _sandbox_config(
     """Build the AppContainer config for one launch, or None when the resolved flag is off.
 
     *media* is what RPCS3 reads outside install_dir. A .iso or .pkg file gets read on the
-    file and its parent. A disc folder gets read on the folder only: never its parent, which
-    would expose sibling games, and no inherit entry, since a directory handle cannot be
-    opened (see xenia.py). None (an installed title or a bare boot) adds nothing, install_dir
-    covers it. Never returns None while sandboxed: any failure raises SandboxConfigUnavailable.
+    file alone. A disc folder gets read on the folder only: never its parent, which
+    would expose sibling games (see media_broker_files). None (an installed title or a bare boot)
+    adds nothing, install_dir covers it. Never returns None while sandboxed: any failure raises SandboxConfigUnavailable.
     """
     if not container_enabled:
         return None
@@ -291,7 +291,7 @@ def _sandbox_config(
             return build_media_broker_config("rpcs3", str(install_path), media, spec.user_item_id, True)
         config = get_container_config("rpcs3", str(install_path), user_item_id=spec.user_item_id)
         if media is not None:
-            config.broker_files.append(BrokerFile(path=str(media), access="r", mode="grant"))
+            config.broker_files.extend(media_broker_files(media))
         return config
     except (OSError, ValueError, RuntimeError, SandboxError) as exc:
         raise SandboxConfigUnavailable(f"The RPCS3 sandbox config could not be built: {exc}") from exc
